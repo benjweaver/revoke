@@ -34,6 +34,7 @@ if CommandLine.arguments.contains("--restore-links") {
     others.filter { !$0.isTerminated }.forEach { $0.forceTerminate() }
 
     let settings = Settings()
+    AccessModel.adoptLinks(settings: settings)
     for id in settings.linksBlocked { settings.setLinksBlocked(id, false) }
     Task {
         let (restored, failure) = await AccessModel.restore(settings.linkOwners, settings: settings)

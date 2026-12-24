@@ -156,6 +156,7 @@ final class AccessModel: ObservableObject {
         }
         RunLoop.main.add(timer, forMode: .common)
         linkTimer = timer
+        Self.adoptLinks(settings: settings)
         refresh()
     }
 
@@ -871,8 +872,8 @@ final class AccessModel: ObservableObject {
         var error: String?
         for link in links.open where files || !link.isFile {
             do {
-                if let owner = try await Links.take(link, for: Bundle.main.bundleURL) {
-                    settings.setLinkOwner(owner, for: link)
+                if let owner = try await Links.take(link, for: Bundle.main.bundleURL,
+                                                    save: { settings.setLinkOwner($0, for: link) }) {
                     log.notice("Took \(link.description, privacy: .public) from \(owner.bundleID, privacy: .public)")
                 }
             } catch let failure {
@@ -913,6 +914,25 @@ final class AccessModel: ObservableObject {
         }
         log.notice("\(text, privacy: .public)")
         lastActivity = Activity(text: text, isError: failure != nil)
+    }
+
+    /// Finds the app for each link Revoke stands in for without knowing whose it was.
+    /// Revoke 1.8.0 and earlier could take a link and not save its app, when macOS
+    /// confirmed the change late. Revoke then couldn't open it or give it back.
+    static func adoptLinks(settings: Settings) {
+        guard let me = Bundle.main.bundleIdentifier else { return }
+        let ids = Set(AppInfo.knownLinkApps).union(settings.linksBlocked)
+        var links: Set<Link> = []
+        for id in ids {
+            guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else { continue }
+            links.formUnion(AppInfo.declaredLinks(app))
+        }
+        for link in links.sorted() where settings.linkOwners[link] == nil {
+            guard let handler = Links.handler(for: link), Links.bundleID(ofAppAt: handler) == me,
+                  let owner = Links.likelyOwner(of: link, besides: me, among: ids) else { continue }
+            settings.setLinkOwner(owner, for: link)
+            log.notice("Found \(link.description, privacy: .public) without its app: it's \(owner.bundleID, privacy: .public)'s")
+        }
     }
 
     /// Gives each link back to its app, where Revoke still has it. Returns how many

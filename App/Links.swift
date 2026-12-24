@@ -106,10 +106,22 @@ enum Links {
                 throw LinkError("You kept \(kept.replacingOccurrences(of: ".app", with: "")) for \(link.description) files.")
             }
         }
-        // A file type can be left as it was when the person keeps the old app.
-        guard let now = handler(for: link), bundleID(ofAppAt: now) == bundleID(ofAppAt: app) else {
-            throw LinkError("macOS kept another app for \(link.description).")
+        // macOS can say it's done and still name the old app for a moment, so give it time.
+        let wanted = bundleID(ofAppAt: app)
+        guard await settles({ handler(for: link).flatMap(bundleID(ofAppAt:)) == wanted }) else {
+            throw LinkError("macOS kept another app for \(link.description).", mayHaveChanged: true)
         }
+    }
+
+    /// Whether `check` comes true within `limit`, looking right away and then every so often.
+    static func settles(within limit: Duration = .seconds(3), every interval: Duration = .milliseconds(50),
+                        _ check: () -> Bool) async -> Bool {
+        let end = ContinuousClock.now + limit
+        while !check() {
+            guard ContinuousClock.now < end else { return false }
+            try? await Task.sleep(for: interval)
+        }
+        return true
     }
 
     /// macOS's answer when the person turns down its confirmation: userCanceledErr,
@@ -122,14 +134,43 @@ enum Links {
 
     /// Makes `standIn` the handler, and returns the app it took the link from, to put
     /// back later. Nil when `standIn` already had it.
-    static func take(_ link: Link, for standIn: URL) async throws -> LinkOwner? {
+    ///
+    /// `save` gets that app before macOS is asked, so quitting while its dialog is up, or
+    /// macOS confirming late, can't leave `standIn` with a link and no idea whose it was.
+    /// It gets nil if the link didn't change hands after all.
+    static func take(_ link: Link, for standIn: URL, save: (LinkOwner?) -> Void) async throws -> LinkOwner? {
         guard let current = handler(for: link), let id = bundleID(ofAppAt: current) else {
             throw LinkError("No app opens \(link.description).")
         }
         if id == bundleID(ofAppAt: standIn) { return nil }
         let owner = LinkOwner(bundleID: id, path: current.path)
-        try await setHandler(standIn, for: link)
+        save(owner)
+        do {
+            try await setHandler(standIn, for: link)
+        } catch {
+            if (error as? LinkError)?.mayHaveChanged != true { save(nil) }
+            throw error
+        }
         return owner
+    }
+
+    /// Which of `candidates` (bundle IDs) a link `standIn` holds would go to without it:
+    /// the first in macOS's own order that registers the link. For a link whose owner
+    /// wasn't saved.
+    static func likelyOwner(of link: Link, besides standIn: String, among candidates: Set<String>) -> LinkOwner? {
+        let apps: [URL]
+        switch link {
+        case .scheme(let scheme):
+            apps = URL(string: "\(scheme):").map { NSWorkspace.shared.urlsForApplications(toOpen: $0) } ?? []
+        case .type(let id):
+            apps = UTType(id).map { NSWorkspace.shared.urlsForApplications(toOpen: $0) } ?? []
+        }
+        for app in apps {
+            guard let id = bundleID(ofAppAt: app), id != standIn, candidates.contains(id),
+                  declared(byAppAt: app).contains(link) else { continue }
+            return LinkOwner(bundleID: id, path: app.path)
+        }
+        return nil
     }
 
     /// Gives the link back to the app it was taken from.
@@ -236,5 +277,10 @@ enum Links {
 
 struct LinkError: LocalizedError {
     let errorDescription: String?
-    init(_ message: String) { errorDescription = message }
+    /// macOS accepted the change, but didn't show it in time: it may still have happened.
+    let mayHaveChanged: Bool
+    init(_ message: String, mayHaveChanged: Bool = false) {
+        errorDescription = message
+        self.mayHaveChanged = mayHaveChanged
+    }
 }

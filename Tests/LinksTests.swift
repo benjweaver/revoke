@@ -29,16 +29,59 @@ struct LinksTests {
         let before = try #require(Self.savedChoice(for: Self.scheme))
 
         let revoke = try Self.builtRevoke()
-        let owner = try #require(try await Links.take(link, for: revoke))
+        var saved: [LinkOwner?] = []
+        var handlerWhenSaved: String?
+        let owner = try #require(try await Links.take(link, for: revoke) {
+            saved.append($0)
+            handlerWhenSaved = Self.handlerID(link)
+        })
         #expect(owner == LinkOwner(bundleID: Self.originalID, path: original.path))
         #expect(Self.handlerID(link) == "dev.benjweaver.Revoke")
+        // The app was saved before the link changed hands, and once.
+        #expect(saved == [owner])
+        #expect(handlerWhenSaved == Self.originalID)
         // Taking it again changes nothing and saves nothing new.
-        #expect(try await Links.take(link, for: revoke) == nil)
+        #expect(try await Links.take(link, for: revoke) { saved.append($0) } == nil)
+        #expect(saved.count == 1)
+
+        // Had it not been saved, the app can still be found, unless it isn't one of the agents'.
+        #expect(Links.likelyOwner(of: link, besides: "dev.benjweaver.Revoke", among: [Self.originalID]) == owner)
+        #expect(Links.likelyOwner(of: link, besides: "dev.benjweaver.Revoke", among: ["com.example.other"]) == nil)
 
         try await Links.restore(link, to: owner)
         #expect(Self.handlerID(link) == Self.originalID)
         #expect(Links.handler(for: link)?.path == original.path)
         #expect(Self.savedChoice(for: Self.scheme) == before)
+    }
+
+    @Test func waitsForMacOSToShowAChange() async {
+        var looks = 0
+        #expect(await Links.settles(every: .milliseconds(1)) { looks += 1; return looks == 4 })
+        #expect(looks == 4)
+        // One look is enough when it's already so, and it gives up when it never is.
+        looks = 0
+        #expect(await Links.settles { looks += 1; return true })
+        #expect(looks == 1)
+        #expect(await !Links.settles(within: .milliseconds(20), every: .milliseconds(5)) { false })
+    }
+
+    @Test func forgetsTheAppWhenALinkCannotBeTaken() async throws {
+        let folder = try Self.makeFolder()
+        let original = try Self.makeApp(in: folder, name: "Original", id: Self.originalID, schemes: [Self.scheme])
+        Self.run(Self.lsregister, ["-f", original.path])
+        defer {
+            Self.run(Self.lsregister, ["-u", original.path])
+            Self.remove(folder)
+        }
+        let link = Link.scheme(Self.scheme)
+        try await Links.setHandler(original, for: link)
+        // There's no app here, so macOS refuses outright.
+        var saved: [LinkOwner?] = []
+        await #expect(throws: (any Error).self) {
+            _ = try await Links.take(link, for: folder.appendingPathComponent("Missing.app")) { saved.append($0) }
+        }
+        #expect(saved == [LinkOwner(bundleID: Self.originalID, path: original.path), nil])
+        #expect(Self.handlerID(link) == Self.originalID)
     }
 
     @Test func readsWhatAnAppRegisters() throws {
