@@ -11,6 +11,9 @@ settings:
     SWIFT_TREAT_WARNINGS_AS_ERRORS: YES
     GCC_TREAT_WARNINGS_AS_ERRORS: YES
     ENABLE_USER_SCRIPT_SANDBOXING: YES
+    # None of the targets uses App Intents. Xcode 27 warns when the extractor
+    # runs without the framework. Re-enable it if we add intents.
+    LM_SKIP_METADATA_EXTRACTION: YES
     # The network filter is a system extension, whose entitlements Apple has to
     # issue, so both targets sign with the team's certificates and provisioning
     # profiles. Scripts/install.sh exports a notarised Developer ID build.
@@ -96,7 +99,7 @@ targets:
   RevokeTests:
     type: bundle.unit-test
     platform: macOS
-    sources: [Tests, Shared/InternetHosts.swift, Filter/LocalNetwork.swift, App/AccessRequest.swift, App/Allowances.swift, App/Links.swift, App/Pane.swift, App/PanelLayout.swift, App/PanelPalette.swift, App/TCCDatabase.swift]
+    sources: [Tests, Shared, Filter/LocalNetwork.swift, Filter/ControlService.swift, App/AccessRequest.swift, App/PermissionProfile.swift, App/Settings.swift, App/Allowances.swift, App/Links.swift, App/Pane.swift, App/PanelLayout.swift, App/PanelPalette.swift, App/TCCDatabase.swift]
     dependencies:
       - target: Revoke
         embed: false

@@ -31,6 +31,44 @@ struct PaneTests {
         }
     }
 
+    @Test func scopedServicesFollowTheOS() {
+        #expect(Pane.controlServices(scoped: false) == ["Accessibility", "PostEvent"])
+        #expect(Pane.controlServices(scoped: true) == ["Accessibility", "PostEvent", "AccessibilityPerTarget"])
+        #expect(Pane.pane(forTCCService: "kTCCServiceAccessibilityPerTarget") == (Pane.supportsScopedAccess ? .deviceControl : nil))
+        #expect(OtherAccess.files.tccutilServices.contains("SystemPolicyPrivateFolders") == Pane.supportsScopedAccess)
+        #expect(!Pane.fullDiskAccess.tccutilServices.contains("SystemPolicyPrivateFolders"))
+        #expect((Pane.deviceControl.scopedGuidance != nil) == Pane.supportsScopedAccess)
+        #expect(Pane.screenRecording.scopedGuidance == nil)
+        #expect(Client.bundle("com.openai.sky.dive").vendor == "com.openai")
+    }
+
+    @Test func limitedAccessSurvivesDenialsButNeverMasksABroaderGrant() {
+        let client = Client.bundle("org.example.app")
+        let limited = Entry(access: .allowed, isLimited: true)
+        let full = Entry(access: .allowed)
+        let denied = Entry(access: .denied)
+        for records in [[denied, limited], [limited, denied], [limited, limited], [full, limited], [limited, full]] {
+            var snapshot = Snapshot()
+            for entry in records { snapshot.add(entry, for: client, .deviceControl) }
+            #expect(snapshot.entries[client]?[.deviceControl] == (records.contains(full) ? full : limited))
+        }
+    }
+
+    @Test func personalDataResetsAreIndependent() {
+        let services: [(String, OtherAccess, [String])] = [
+            ("NSContactsUsageDescription", .contacts, ["AddressBook"]),
+            ("NSCalendarsWriteOnlyAccessUsageDescription", .calendars, ["Calendar"]),
+            ("NSRemindersFullAccessUsageDescription", .reminders, ["Reminders"]),
+            ("NSPhotoLibraryAddUsageDescription", .photos, ["Photos", "PhotosAdd"]),
+        ]
+        for (key, item, expected) in services {
+            let declared = OtherAccess.askable(info: [key: ""], entitlements: [:])
+            #expect(declared.filter { $0.usageKeys != nil } == [item])
+            #expect(item.tccutilServices == expected)
+        }
+        #expect(OtherAccess.askable(info: ["NSPhotoLibraryUsageDescription": ""], entitlements: [:]).contains(.photos))
+    }
+
     @Test func codingAgentsAreWatchedWhateverTheirBundleIDLooksLike() {
         // Cursor ships under a ToDesktop ID; Grok Bot is made by Anysphere.
         // DeepSeek's current app is com.deepseek.dsh; older builds were com.deepseek.harness.
@@ -79,7 +117,7 @@ struct PaneTests {
             info: ["NSAppleEventsUsageDescription": "", "NSCameraUsageDescription": "", "NSMicrophoneUsageDescription": "",
                    "NSDesktopFolderUsageDescription": ""],
             entitlements: ["com.apple.security.personal-information.photos-library": true])
-        #expect(claude == [.automation, .camera, .microphone, .files, .appManagement, .personalData,
+        #expect(claude == [.automation, .camera, .microphone, .files, .appManagement, .photos,
                            .otherAppsData, .systemFiles, .developerTools, .remoteDesktop])
         let claudeCode = OtherAccess.askable(
             info: ["NSAppleEventsUsageDescription": "", "NSMicrophoneUsageDescription": ""],

@@ -8,21 +8,22 @@ struct SettingsView: View {
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @State private var loginError: String?
     @State private var extraHosts = ""
+    @State private var visibleHeight = NSScreen.main?.visibleFrame.height ?? .infinity
 
     var body: some View {
         Form {
             Section {
                 if model.snapshot.canReadTCC {
                     Label("Revoke can read the permissions list.", systemImage: "checkmark.circle.fill")
-                        .tip("Full Disk Access is on, so Revoke can see which apps have each permission.")
+                        .tip("Revoke can read the four macOS privacy columns. Access under Other stays hidden.")
                 } else {
-                    Text("Revoke needs Full Disk Access to show which apps have Device Control, Screen Recording, and the other permissions. After switching it on, choose Quit & Reopen. Revoke only reads the permissions list: macOS doesn't let any app edit it.")
+                    Text("You can use network controls, link prompts, and resets without Full Disk Access. It lets Revoke read the system list for app control, Screen Recording, Input Monitoring, and Full Disk Access. If you enable it, choose Quit & Reopen.")
                         .fixedSize(horizontal: false, vertical: true)
                     Button("Open Full Disk Access Settings") { NSWorkspace.shared.open(Pane.fullDiskAccessURL) }
                         .tip("Opens Privacy & Security > Full Disk Access in System Settings. Switch Revoke on there.")
                 }
             } header: {
-                Text("Full Disk Access")
+                Text("Full Disk Access (optional)")
             }
 
             Section {
@@ -39,7 +40,7 @@ struct SettingsView: View {
                     .onSubmit { saveExtraHosts() }
                     .tip("Hosts every limited app may reach besides its developer's own, such as a proxy or a model you host. Subdomains count. Press Return to save.")
                 Toggle("Limit the internet when access is revoked", isOn: $settings.revokeLimitsInternet)
-                    .tip("Revoke, Revoke All Watched, and the automatic options also switch Internet off, keeping each app to its developer's hosts and the ones above. Switch Internet back on in the panel.")
+                    .tip("By default, Revoke, Revoke All Watched, and the automatic options also switch Internet off, keeping each app to its developer's hosts and the ones above. Switch Internet back on in the panel.")
                 if extraHosts != settings.extraInternetHosts.joined(separator: ", ") {
                     Button("Save Hosts") { saveExtraHosts() }
                         .tip("Saves the list. Anything that isn't a host name with a dot in it is left out.")
@@ -47,7 +48,7 @@ struct SettingsView: View {
             } header: {
                 Text("Internet")
             } footer: {
-                Text("Switch an app's Internet off in the panel and the network filter drops its connections to the internet, commands it starts included, except to its developer's own hosts (Anthropic's for Claude, OpenAI's for ChatGPT) and the ones here. The local network keeps its own switch. Revoking leaves Internet as it is unless you choose otherwise above, though it always ends the whole internet given for a while. A change to the hosts applies the next time you switch an app's Internet off. The filter goes by the host name a connection gives, which stops an agent that was talked into visiting a site, not one built to lie about where it's going.")
+                Text("Switch an app's Internet off in the panel and the network filter drops its connections to the internet, commands it starts included, except to its developer's own hosts (Anthropic's for Claude, OpenAI's for ChatGPT) and the ones here. The local network keeps its own switch. Revoking leaves Internet as it is unless you choose otherwise above or in an app’s profile, though it always ends the whole internet given for a while. A change to the hosts applies the next time you switch an app's Internet off. The filter goes by the host name a connection gives, which stops an agent that was talked into visiting a site, not one built to lie about where it's going.")
                     .foregroundStyle(.secondary)
             }
 
@@ -66,7 +67,7 @@ struct SettingsView: View {
 
             Section {
                 Toggle("When a watched app quits", isOn: $settings.revokeOnQuit)
-                    .tip("When the last open app from a developer quits, revoke access for all of that developer's watched apps.")
+                    .tip("When the last open app from a developer quits, revoke access for that developer’s watched apps unless their profiles opt out.")
                 Toggle("After a time limit", isOn: $settings.revokeAfterLimit)
                     .tip("Revoke a watched app's access once it has had it for the time limit below.")
                 Picker("Time limit", selection: $settings.limitMinutes) {
@@ -75,44 +76,53 @@ struct SettingsView: View {
                 .disabled(!settings.revokeAfterLimit)
                 .tip("How long a watched app keeps access after it's switched on.")
                 Toggle("When the Mac sleeps or the screen locks", isOn: $settings.revokeOnSleepOrLock)
-                    .tip("Revoke every watched app's access when you step away.")
+                    .tip("Revoke access when you step away unless an app’s profile opts out.")
             } header: {
                 Text("Revoke automatically")
             } footer: {
-                Text("Quitting an app revokes every watched app from the same developer once none of them are open, so quitting ChatGPT also covers Codex Computer Use. The time limit counts from when access was switched on. Each of these switches Links off too, and leaves running apps running.")
+                Text("These defaults apply to watched apps unless you customize their profiles below. Quit waits for the last watched app from the same developer to close. Automatic revocation also switches Links off and leaves apps running.")
                     .foregroundStyle(.secondary)
             }
 
             Section {
                 ForEach(model.knownClients, id: \.self) { client in
-                    Toggle(isOn: Binding(get: { settings.isWatched(client) },
-                                         set: { settings.setWatched(client, $0) })) {
-                        HStack(spacing: 8) {
-                            Image(nsImage: AppInfo.icon(client)).resizable().frame(width: 18, height: 18).accessibilityHidden(true)
-                            VStack(alignment: .leading, spacing: 0) {
-                                Text(AppInfo.name(client))
-                                if let role = AppInfo.role(client) {
-                                    Text(role).font(.caption).foregroundStyle(.secondary)
+                    HStack {
+                        Toggle(isOn: Binding(get: { settings.isWatched(client) },
+                                             set: { settings.setWatched(client, $0) })) {
+                            HStack(spacing: 8) {
+                                Image(nsImage: AppInfo.icon(client)).resizable().frame(width: 18, height: 18).accessibilityHidden(true)
+                                VStack(alignment: .leading, spacing: 0) {
+                                    Text(AppInfo.name(client))
+                                    if let role = AppInfo.role(client) {
+                                        Text(role).font(.caption).foregroundStyle(.secondary)
+                                    }
                                 }
                             }
+                            // In a grouped form the switch doesn't take a label built from
+                            // several views as its own: it came out unnamed, with the name
+                            // and role as loose text beside it. So the switch is named here
+                            // and the text it's drawn with is left out.
+                            .accessibilityHidden(true)
                         }
-                        // In a grouped form the switch doesn't take a label built from
-                        // several views as its own: it came out unnamed, with the name
-                        // and role as loose text beside it. So the switch is named here
-                        // and the text it's drawn with is left out.
-                        .accessibilityHidden(true)
+                        .accessibilityLabel(["Watch \(AppInfo.name(client))", AppInfo.role(client)].compactMap { $0 }.joined(separator: ", "))
+                        // What's on screen is the name alone, so that's what Voice Control hears.
+                        .accessibilityInputLabels([AppInfo.name(client)])
+                        .tip(settings.isWatched(client)
+                              ? "Watched: Revoke All Watched and the automatic options cover \(AppInfo.name(client)) (\(client.key))."
+                              : "Not watched: Revoke lists \(AppInfo.name(client)) (\(client.key)) but leaves its access alone.")
+                        if let id = client.bundleID {
+                            let custom = settings.profile(for: id) != PermissionProfile()
+                            Button(custom ? "Custom…" : "Profile…") { model.profileTarget = ProfileTarget(id: id) }
+                                .accessibilityLabel("Permission profile for \(AppInfo.name(client))")
+                                .accessibilityValue(custom ? "Custom" : "Defaults")
+                                .help("Set network timers and revocation rules for \(AppInfo.name(client)).")
+                        }
                     }
-                    .accessibilityLabel(["Watch \(AppInfo.name(client))", AppInfo.role(client)].compactMap { $0 }.joined(separator: ", "))
-                    // What's on screen is the name alone, so that's what Voice Control hears.
-                    .accessibilityInputLabels([AppInfo.name(client)])
-                    .tip(settings.isWatched(client)
-                          ? "Watched: Revoke All Watched and the automatic options cover \(AppInfo.name(client)) (\(client.key))."
-                          : "Not watched: Revoke lists \(AppInfo.name(client)) (\(client.key)) but leaves its access alone.")
                 }
             } header: {
                 Text("Watched apps")
             } footer: {
-                Text("Revoke All Watched and the automatic options cover these. Claude, ChatGPT, Cursor, Antigravity, DeepSeek, and the other coding agents and editors Revoke knows are watched unless you switch them off.")
+                Text("Use Profile to set timers and revocation rules for one app. Revoke All Watched still covers every watched app. Claude, ChatGPT, Cursor, Antigravity, DeepSeek, and the other coding agents and editors Revoke knows are watched unless you switch them off.")
                     .foregroundStyle(.secondary)
             }
 
@@ -168,10 +178,17 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 460, height: 700)
-        // Login Items and Full Disk Access can change in System Settings while this
-        // window is behind it, so read them again whenever it comes forward.
+        .frame(width: 460, height: PanelLayout.settingsHeight(visibleHeight: visibleHeight))
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
+            if let screen = NSScreen.main { visibleHeight = screen.visibleFrame.height }
+        }
+        .sheet(item: $model.profileTarget) { target in
+            PermissionProfileView(settings: settings, id: target.id, visibleHeight: visibleHeight)
+        }
+        // If Revoke relaunched before approval, the original activation callback
+        // is gone. Check again when the user returns from System Settings.
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            if filter.state == .needsApproval { filter.refresh() }
             launchAtLogin = SMAppService.mainApp.status == .enabled
             if launchAtLogin { loginError = nil }
             model.refresh()
@@ -185,7 +202,8 @@ struct SettingsView: View {
 
     /// The same list as the README's, kept short.
     private static let cantDo = [
-        "Only you can switch access on, in System Settings. Revoke can only take it away.",
+        "Only you can grant macOS privacy permissions. Right-click an app in the panel to review its access in System Settings.",
+        "Keychain access is separate. Revoke cannot deny access to individual passwords or hide sensitive windows from an app that can record your screen.",
         "Location Services keeps its list where only macOS can read it, and tccutil can't reset it, so Revoke doesn't show or change it.",
         "Open at Login and Allow in the Background are kept where only macOS can change them. Remove an app there in System Settings › General › Login Items & Extensions.",
         "Automation, the camera and microphone, files and folders, and the rest under Other are kept where only Apple's own software can see them. Revoke can reset them, but can't show who has them.",

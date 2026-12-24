@@ -44,6 +44,20 @@ struct AccessRequest: Equatable {
         }
     }
 
+    /// Only the person answering a network request can remove its time limit.
+    /// A URL never selects this, and an unverified app gets no such button.
+    var networkPane: Pane? {
+        switch what {
+        case .internet: .internet
+        case .pane(.localNetwork): .localNetwork
+        default: nil
+        }
+    }
+
+    func offersOngoingAccess(isClaimed: Bool) -> Bool {
+        networkPane != nil && !isClaimed
+    }
+
     let what: What
     /// The column asked for, when it is one.
     var pane: Pane? { if case .pane(let pane) = what { pane } else { nil } }

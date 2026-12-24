@@ -7,10 +7,10 @@ private let log = Logger(subsystem: "dev.benjweaver.Revoke", category: "requests
 /// An app opened a revoke://request link to ask for access. Shows the person who's
 /// asking, for what, and why, and changes nothing unless they say yes.
 ///
-/// Revoke can lift its own Local Network block, for the time asked. The privacy lists
+/// Revoke can lift its own network restrictions, with or without a timer. The privacy lists
 /// are macOS's, which only System Settings can add to, so for those a yes opens the
-/// right pane. Who's asking comes from the process that opened the link and the apps it
-/// runs inside, not from the link, so an app can't ask in another's name.
+/// right pane. A name taken only from the request is labeled as a claim,
+/// and the question offers timed network access only.
 @MainActor
 final class AccessRequestPrompt {
     private let settings: Settings
@@ -33,8 +33,8 @@ final class AccessRequestPrompt {
     /// What became of a request, for the command that's waiting to hear.
     enum Answer: String {
         case yes, no
-        /// Not asked: unreadable, from nobody Revoke could name, nothing to allow, or
-        /// asked again too soon after a no.
+        /// Unreadable, untraceable, nothing to allow, asked too soon after
+        /// a no, or the filter couldn't apply the choice.
         case ignored
     }
 
@@ -42,7 +42,7 @@ final class AccessRequestPrompt {
     /// the Apple event, or a `Revoke --request` command. `answer` hears what was decided.
     func receive(_ url: URL, sender: pid_t?, answer: @escaping (Answer) -> Void = { _ in }) {
         guard let request = AccessRequest(url: url) else {
-            log.error("Ignored a request Revoke couldn't read: \(url.absoluteString, privacy: .public)")
+            log.error("Ignored a request Revoke couldn't read")
             model.note("Ignored a request for access that Revoke couldn't read")
             return answer(.ignored)
         }
@@ -53,38 +53,38 @@ final class AccessRequestPrompt {
             apps = [claimed]
             isClaimed = true
         }
-        // Whether there's anything to allow depends on what the filter holds back
-        // right now, not on what it held when the panel last looked.
-        Task {
-            await model.refreshFilterLists()
-            waiting.append((request, apps, isClaimed, answer))
-            askNext()
-        }
+        waiting.append((request, apps, isClaimed, answer))
+        askNext()
     }
 
     private func askNext() {
         guard !isAsking, !waiting.isEmpty else { return }
         isAsking = true
         let (request, apps, isClaimed, answer) = waiting.removeFirst()
-        answer(ask(request, apps: apps, isClaimed: isClaimed))
-        isAsking = false
-        DispatchQueue.main.async { [weak self] in self?.askNext() }
+        Task {
+            // An earlier question may have changed the list while this one waited.
+            await model.refreshFilterLists()
+            ask(request, apps: apps, isClaimed: isClaimed) { result in
+                answer(result)
+                self.isAsking = false
+                self.askNext()
+            }
+        }
     }
 
-    /// `isClaimed` is when the app is only the link's word for it, which the question says.
-    private func ask(_ request: AccessRequest, apps: [String], isClaimed: Bool) -> Answer {
+    private func ask(_ request: AccessRequest, apps: [String], isClaimed: Bool, answer: @escaping (Answer) -> Void) {
         let what = request.what
         // A command's own app is the one the person knows: Claude, not the shell inside it.
         guard let app = apps.first(where: { settings.isWatched(.bundle($0)) }) ?? apps.first else {
             log.notice("Ignored a request for \(what.title, privacy: .public) from an unknown process")
             model.note("Something asked for \(what.title), but Revoke couldn't tell which app it was")
-            return .ignored
+            return answer(.ignored)
         }
         let name = AppInfo.name(.bundle(app))
         let key = "\(app) \(what)"
         if let last = declined[key], Date().timeIntervalSince(last) < Self.quietAfterNo {
             log.notice("Ignored \(name, privacy: .public) asking for \(what.title, privacy: .public) again so soon")
-            return .ignored
+            return answer(.ignored)
         }
 
         // Every app in the chain that the filter holds back has to be let through,
@@ -95,24 +95,27 @@ final class AccessRequestPrompt {
             held = apps.filter(settings.localNetworkBlocked.contains)
             guard model.filter.isOn, !held.isEmpty else {
                 model.note("\(name) asked for Local Network, which Revoke isn't blocking")
-                return .ignored
+                return answer(.ignored)
             }
         case .internet:
             held = apps.filter(settings.internetLimited.contains)
             guard model.filter.isOn, !held.isEmpty else {
                 model.note("\(name) asked for the whole internet, which Revoke isn't limiting")
-                return .ignored
+                return answer(.ignored)
             }
         case .pane(let pane):
             held = []
-            if model.snapshot.entries[.bundle(app)]?[pane]?.access == .allowed {
+            // A limited grant may cover a different target. Let the person
+            // review it without resetting any existing choices.
+            if let entry = model.snapshot.entries[.bundle(app)]?[pane], entry.access == .allowed, !entry.isLimited {
                 model.note("\(name) asked for \(pane.title), which it already has")
-                return .ignored
+                return answer(.ignored)
             }
         }
-        let isTimed = !held.isEmpty
+        let offersOngoing = request.offersOngoingAccess(isClaimed: isClaimed)
 
-        let duration = Settings.describe(minutes: request.minutes)
+        let minutes = request.networkPane.map { settings.requestMinutes(request.minutes, for: held, pane: $0) } ?? request.minutes
+        let duration = Settings.describe(minutes: minutes)
         let alert = NSAlert()
         alert.alertStyle = .warning
         if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: app) {
@@ -120,47 +123,56 @@ final class AccessRequestPrompt {
         }
         var warning: String
         let who = isClaimed ? "Something, saying it's \(name)," : name
-        if isTimed {
-            alert.messageText = "\(who) is asking for \(what.title) for \(duration):"
-            let after = what == .internet ? "keeps it to its model's hosts again" : "blocks it again"
-            warning = "Say yes only if you're expecting this. Revoke \(after) after \(duration). The reason is \(name)'s own words, not Revoke's."
+        if let pane = request.networkPane {
+            alert.messageText = "\(who) is asking for \(what.title) for \(Settings.describe(minutes: request.minutes))."
+            let targets = held.map { "\(AppInfo.name(.bundle($0))) (\($0))" }.formatted(.list(type: .and))
+            let after = pane == .internet ? "restores the internet limit" : "blocks local connections again"
+            warning = "This applies to \(targets). With a timer, Revoke \(after) after \(duration)."
+            if minutes < request.minutes {
+                warning += " An app profile shortens the timer to \(duration)."
+            }
+            if offersOngoing {
+                warning += " Keep On removes the timer. Automatic revocation settings still apply."
+            }
         } else {
-            alert.messageText = "\(who) is asking for \(what.title):"
-            warning = "Say yes only if you're expecting this. Only you can switch it on, so Yes opens System Settings. The reason is \(name)'s own words, not Revoke's."
+            alert.messageText = "\(who) is asking for \(what.title)."
+            let guidance = request.pane?.scopedGuidance ?? "Only you can grant access in System Settings."
+            warning = "\(guidance) Revoke won’t set a timer for this request."
         }
+        warning += " The reason above comes from the requester."
         if isClaimed { warning += " Revoke couldn't tell which app sent this, so \(name) is only what the request says." }
         let reason = request.reason.map { Links.shown($0).text } ?? "It gave no reason."
-        let question = what == .internet ? "Allow the whole internet?" : "Allow \(what.title)?"
+        let question = request.networkPane == nil ? "Open System Settings?" : "Allow \(what.title)?"
         alert.accessoryView = LinkPrompt.accessory(shown: reason, warning: warning, question: question,
                                                    label: "The reason \(name) gave")
         // No comes first, so it's the default and Return says no.
         alert.addButton(withTitle: "No")
-        alert.addButton(withTitle: "Yes").keyEquivalent = ""
+        let allow = offersOngoing ? "Allow for \(duration)" : request.networkPane == nil ? "Open Settings" : "Yes"
+        alert.addButton(withTitle: allow).keyEquivalent = ""
+        if offersOngoing { alert.addButton(withTitle: "Keep On").keyEquivalent = "" }
         alert.layout()
         alert.window.level = .floating
         NSApp.activate()
 
-        guard LinkPrompt.runModal(alert) == .alertSecondButtonReturn else {
+        let response = LinkPrompt.runModal(alert)
+        let ongoing = offersOngoing && response == .alertThirdButtonReturn
+        guard ongoing || response == .alertSecondButtonReturn else {
             declined[key] = Date()
             log.notice("Turned down \(name, privacy: .public) asking for \(what.title, privacy: .public)")
             model.note("Turned down \(name) asking for \(what.title)")
-            return .no
+            return answer(.no)
         }
-        log.notice("Said yes to \(name, privacy: .public) asking for \(what.title, privacy: .public)")
-        switch what {
-        case .pane(.localNetwork):
-            model.allowLocalNetwork(held, minutes: request.minutes, name: name)
-        case .internet:
-            model.allowInternet(held, minutes: request.minutes, name: name)
-        case .pane(let pane):
-            if pane.settingsURL != nil {
-                // With the steps alongside for adding it back: the app the question named and whose
-                // access was checked above, not a helper or shell nearer the command.
-                model.openSettings(toGrant: pane, for: .bundle(app))
-                model.note("Opened System Settings for you to allow \(pane.title) for \(name)")
+        if let pane = request.networkPane {
+            model.allowNetwork(pane, for: held, duration: ongoing ? .ongoing : .timed(minutes)) { success in
+                answer(success ? .yes : .ignored)
             }
+        } else if let pane = request.pane, pane.settingsURL != nil {
+            model.openSettings(toGrant: pane, for: .bundle(app))
+            model.note("Opened System Settings for you to review \(pane.title) for \(name)")
+            answer(.yes)
+        } else {
+            answer(.ignored)
         }
-        return .yes
     }
 
     // MARK: - Requests from the command line

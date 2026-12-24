@@ -538,8 +538,16 @@ fi
 resets=$(guest "/usr/bin/log show --last 2m --style compact --predicate 'subsystem == \"dev.benjweaver.Revoke\" AND eventMessage CONTAINS \"tccutil reset\"' 2>/dev/null | grep -v Timestamp") || true
 if [[ -z $resets ]]; then pass "every reset Revoke ran with tccutil worked"; else fail "a tccutil reset failed: $resets"; fi
 # And each name on its own, since Revoke only reports the first failure.
-services=($(awk '/var tccutilServices/ { on = 1 } on && /^    }/ { on = 0 } on' App/Pane.swift | grep -o '"[A-Za-z]*"' | tr -d '"' | sort -u))
+services=($(awk '/var tccutilServices|func controlServices/ { on = 1 } on && /^    }/ { on = 0 } on' App/Pane.swift | grep -o '"[A-Za-z]*"' | tr -d '"' | sort -u))
 (( ${#services} >= 20 )) || die "couldn't read the services Revoke resets out of App/Pane.swift (found ${#services})"
+# The release Mac and the guest can be on different versions. Check only
+# the names Revoke sends on the guest.
+guest_version=$(guest 'sw_vers -productVersion')
+autoload -Uz is-at-least
+if ! is-at-least 27.3 "$guest_version"; then
+    services=(${services:#AccessibilityPerTarget})
+    services=(${services:#SystemPolicyPrivateFolders})
+fi
 unknown=()
 for service in $services; do
 	guest "tccutil reset $service $test_id" >/dev/null 2>&1 || unknown+=($service)

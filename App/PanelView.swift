@@ -47,7 +47,7 @@ struct PanelView: View {
         let others = model.rows(watched: false)
         let leftovers = model.leftoverRows
         return VStack(alignment: .leading, spacing: PanelLayout.sectionSpacing) {
-            header
+            header(watched + others)
             if !model.snapshot.canReadTCC { fullDiskAccessNotice }
             onForNow
 
@@ -155,6 +155,25 @@ struct PanelView: View {
 
     // MARK: - On for now
 
+    /// Start and change timers from now. The shortest choice is useful for
+    /// a single download or a quick connection to a device.
+    private func durationChoices(_ pane: Pane, for client: Client, replacing end: Date? = nil) -> some View {
+        ForEach(Settings.timerChoices, id: \.self) { minutes in
+            Button(Settings.describe(minutes: minutes) + (end == nil ? "" : " from now")) {
+                model.setTimer(pane, for: client, duration: .timed(minutes), replacing: end)
+            }
+        }
+    }
+
+    /// Flat list of app and permission pairs, so the only submenu is duration.
+    private func timerChoices(_ row: Row) -> some View {
+        ForEach(row.availableTimers) { pane in
+            Menu("\(row.name) · \(pane.title)") {
+                durationChoices(pane, for: row.client)
+            }
+        }
+    }
+
     private struct Allowance: Identifiable {
         let client: Client
         let pane: Pane
@@ -178,7 +197,7 @@ struct PanelView: View {
         if !list.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
                 sectionTitle("On for now")
-                    .tip("Access you said yes to when an app asked. Revoke takes each one back by itself when its time is up.")
+                    .tip("Keep On removes one timer. End Now takes that access back immediately.")
                 VStack(spacing: 0) {
                     ForEach(list) { item in
                         if item.id != list.first?.id { Divider() }
@@ -209,9 +228,25 @@ struct PanelView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(name), \(item.pane.title), on for now. Until \(end), \(Allowances.spoken(minutes: minutes)) left. \(afterward(item))")
-            Button("End Now") { model.endAllowance(item.pane, for: item.client) }
+            Menu {
+                durationChoices(item.pane, for: item.client, replacing: item.until)
+            } label: {
+                Text("Change Time")
+                    .accessibilityLabel("Change time for \(name)’s \(item.pane.title)")
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .disabled(model.isRevoking || !filter.isOn)
+            .tip("Set a new duration from now. You can shorten or extend this timer without switching access off.")
+            Button("Keep On") { model.setTimer(item.pane, for: item.client, duration: .ongoing, replacing: item.until) }
                 .buttonStyle(PanelButtonStyle(prominent: false))
-                .disabled(model.isRevoking)
+                .disabled(model.isRevoking || !filter.isOn)
+                .fixedSize()
+                .accessibilityLabel("Keep \(item.pane.title) on for \(name) without a timer")
+                .tip("Removes this timer without interrupting access. Your automatic revocation settings still apply.")
+            Button("End Now") { model.set(item.pane, on: false, for: item.client) }
+                .buttonStyle(PanelButtonStyle(prominent: false))
+                .disabled(model.isRevoking || !filter.isOn)
                 .fixedSize()
                 .accessibilityLabel("End \(item.pane.title) for \(name) now")
                 .tip("Takes \(item.pane.title) back from \(name) now, without waiting for \(end).")
@@ -221,10 +256,8 @@ struct PanelView: View {
 
     /// What Revoke does when the time is up.
     private func afterward(_ item: Allowance) -> String {
-        if item.pane == .localNetwork { return "Then Revoke blocks it from your local network again." }
-        // The hosts are in the switch's tooltip; a list of them here ran to two lines.
-        return model.internetHosts(for: item.client).isEmpty ? "Then Revoke keeps it off the internet again."
-            : "Then Revoke keeps it to its model's hosts again."
+        if item.pane == .localNetwork { return "Then Revoke blocks local connections." }
+        return "Then the previous internet limit returns."
     }
 
     /// What a cell's switch shows beyond on and off.
@@ -233,6 +266,7 @@ struct PanelView: View {
         if let until = row.allowedUntil(pane), until > model.clock {
             return .timed(Allowances.compact(minutes: Allowances.minutesLeft(until: until, now: model.clock)))
         }
+        if row.entries[pane]?.isLimited == true && row.client.bundleID != nil { return .mixed }
         // On, and Revoke can't take it back: only System Settings can.
         let isPrivacy = pane.tccService != nil
         if isPrivacy && (pane.tccutilServices.isEmpty || row.client.bundleID == nil) { return .locked }
@@ -293,7 +327,7 @@ struct PanelView: View {
             // The Revoke column's own dash and question mark.
             if isTool {
                 found.insert(.notApplicable)
-            } else if !model.snapshot.canReadTCC && !row.hasAccess(filterIsOn: filter.isOn) {
+            } else if !model.snapshot.canReadTCC && !hasSomethingToRevoke(row) {
                 found.insert(.unknown)
             }
             for pane in Pane.allCases {
@@ -308,7 +342,8 @@ struct PanelView: View {
                     switch switchKind(row, pane) {
                     case .timed: found.insert(.timed)
                     case .locked: found.insert(.locked)
-                    case .plain, .mixed: break
+                    case .mixed: found.insert(.mixed)
+                    case .plain: break
                     }
                 }
             }
@@ -368,14 +403,26 @@ struct PanelView: View {
         }
     }
 
-    private var header: some View {
+    private func header(_ rows: [Row]) -> some View {
+        let eligible = rows.filter { !$0.availableTimers.isEmpty }
         // The name and the status share a line: the status is one short sentence.
-        HStack(alignment: .firstTextBaseline, spacing: PanelLayout.rowSpacing) {
+        return HStack(alignment: .firstTextBaseline, spacing: PanelLayout.rowSpacing) {
             Text("Revoke").font(.headline).accessibilityAddTraits(.isHeader)
             Text(model.statusText).font(.subheadline).foregroundStyle(Color.panelSecondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .tip(lockHelp)
             Spacer(minLength: PanelLayout.rowSpacing)
+            if !eligible.isEmpty {
+                Menu {
+                    ForEach(eligible) { row in timerChoices(row) }
+                } label: {
+                    Label("Allow Temporarily", systemImage: "timer")
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .disabled(model.isRevoking || !filter.isOn)
+                .tip("Choose a blocked app and network permission, then how long to allow it. Automatic revocation settings still apply.")
+            }
             Button(action: openSettings) {
                 Image(systemName: "gearshape").font(.title3)
             }
@@ -403,9 +450,9 @@ struct PanelView: View {
 
     private var fullDiskAccessNotice: some View {
         VStack(alignment: .leading, spacing: PanelLayout.rowSpacing) {
-            Label("Revoke can't see who has access yet", systemImage: "exclamationmark.triangle.fill")
+            Label("Full Disk Access is optional", systemImage: "info.circle")
                 .font(.subheadline.weight(.semibold))
-            Text("Give it Full Disk Access to read the permissions list, then choose Quit & Reopen. It only reads the list: macOS doesn't let any app edit it. Revoking works either way.")
+            Text("Network controls, link prompts, and resets work without Full Disk Access. To see the four macOS privacy columns, allow Revoke to read the permissions list and choose Quit & Reopen.")
                 .font(.caption)
                 .fixedSize(horizontal: false, vertical: true)
             Button("Open Full Disk Access Settings") { NSWorkspace.shared.open(Pane.fullDiskAccessURL) }
@@ -437,10 +484,18 @@ struct PanelView: View {
                     .frame(width: PanelLayout.iconSize, height: PanelLayout.iconSize)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(watched.isEmpty ? "Watched" : "All watched apps").font(.callout.weight(.semibold))
+                    ViewThatFits(in: .horizontal) {
+                        if !watched.isEmpty { Text("All watched apps").fixedSize() }
+                        Text("Watched")
+                    }
+                    .font(.callout.weight(.semibold))
                     if !watched.isEmpty {
-                        Text(watched.count == 1 ? "Switches act on the one app" : "Switches act on all \(watched.count)")
-                            .font(.caption2).foregroundStyle(Color.panelSecondary)
+                        ViewThatFits(in: .horizontal) {
+                            Text(watched.count == 1 ? "Switches act on the one app" : "Switches act on all \(watched.count)")
+                                .fixedSize()
+                            Text(watched.count == 1 ? "1 app" : "All \(watched.count) apps")
+                        }
+                        .font(.caption2).foregroundStyle(Color.panelSecondary)
                     }
                 }
                 .lineLimit(1)
@@ -506,6 +561,7 @@ struct PanelView: View {
         // The right-click menu again, as VoiceOver actions on the app's group: a row
         // can't take keyboard focus, so there's nothing to open the menu from.
         .accessibilityActions {
+            reviewAccess(row)
             if row.isRunning || model.isRunning(row.client) {
                 Button("Stop App") { model.stop(row.client) }
                     .disabled(model.isRevoking)
@@ -518,6 +574,11 @@ struct PanelView: View {
             }
         }
         .contextMenu {
+            if !row.availableTimers.isEmpty {
+                Section("Allow Temporarily") { timerChoices(row) }
+                    .disabled(model.isRevoking || !filter.isOn)
+            }
+            reviewAccess(row)
             // For an app, or a helper it left behind, running with no window to close.
             if row.isRunning || model.isRunning(row.client) {
                 Button("Stop App") { model.stop(row.client) }
@@ -530,6 +591,26 @@ struct PanelView: View {
                 Button("Watch") { settings.setWatched(row.client, true) }
                 Button("Hide from This List") { settings.setHidden(row.client, true) }
             }
+        }
+    }
+
+    /// The person can narrow an existing grant without first resetting it.
+    /// Also available when the four privacy columns are unreadable.
+    @ViewBuilder
+    private func reviewAccess(_ row: Row) -> some View {
+        if let id = row.client.bundleID {
+            Button("Permission Profile…") {
+                openSettings()
+                if model.profileTarget == nil { model.profileTarget = ProfileTarget(id: id) }
+            }
+            ForEach(Pane.allCases.filter { $0.tccService != nil }) { pane in
+                Button("Review \(pane.title)…") {
+                    model.openSettings(toGrant: pane, for: row.client)
+                }
+            }
+            Button("Review Photos Privacy…") { NSWorkspace.shared.open(Pane.photosURL) }
+                .help("Opens the Mac’s Photos list. Revoke can’t read that list. Screen Recording can still show photos on screen.")
+            Divider()
         }
     }
 
@@ -655,11 +736,11 @@ struct PanelView: View {
         }
     }
 
-    /// Whether Revoke would take anything from an app: an access switch that's on, or,
-    /// when revoking limits the internet too, the whole internet.
+    /// Revoking ends a timed internet grant even when the person chose to
+    /// leave ordinary internet access alone.
     private func hasSomethingToRevoke(_ row: Row) -> Bool {
         row.hasAccess(filterIsOn: filter.isOn)
-            || settings.revokeLimitsInternet && filter.isOn && row.client.bundleID != nil
+            || (settings.limitsInternetOnRevoke(row.client.key) || row.internetUntil != nil) && filter.isOn && row.client.bundleID != nil
                 && !model.isMissing(row.client) && row.isAllowed(.internet)
     }
 
@@ -743,14 +824,14 @@ struct PanelView: View {
         if pane == .internet {
             return isOn
                 ? "Keeps every watched app to its own model provider's hosts on the internet, and the ones you added in Settings."
-                : "Revoke is keeping every watched app to its model's hosts. Switch on to give them the whole internet again."
+                : "Revoke is keeping every watched app to its model's hosts. Switch on to give them the whole internet using each app’s profile."
         }
         if pane == .localNetwork && filter.isOn {
             if isOn {
                 return "Blocks every watched app from reaching your local network."
             }
             return watched.contains(where: \.isBlockedFromLocalNetwork)
-                ? "Revoke is keeping watched apps off your local network. Switch on to stop blocking them."
+                ? "Revoke is keeping watched apps off your local network. Switch on to lift blocks using each app’s profile."
                 : "Off in System Settings. Switching it on opens it."
         }
         return isOn
@@ -764,17 +845,26 @@ struct PanelView: View {
         case .timed:
             guard let until = row.allowedUntil(pane) else { return "On" }
             let left = Allowances.spoken(minutes: Allowances.minutesLeft(until: until, now: model.clock))
-            return "On for now, until \(until.formatted(date: .omitted, time: .shortened)), \(left) left. Switch off to end it now."
+            return "On for now, until \(until.formatted(date: .omitted, time: .shortened)), \(left) left. Choose Keep On above to remove the timer, or switch off to end access."
         case .locked: return "On. Only System Settings can change it."
-        case .plain, .mixed: return row.isAllowed(pane) ? "On" : "Off"
+        case .mixed: return "Limited access. Review the scope in System Settings."
+        case .plain: return row.isAllowed(pane) ? "On" : "Off"
         }
     }
 
     private func help(_ row: Row, _ pane: Pane) -> String {
         if let until = row.allowedUntil(pane), until > model.clock, row.isAllowed(pane) {
             let left = Allowances.spoken(minutes: Allowances.minutesLeft(until: until, now: model.clock))
-            let then = pane == .localNetwork ? "blocks it again" : "keeps it to its model's hosts again"
-            return "\(row.name) has \(pane.title) until \(until.formatted(date: .omitted, time: .shortened)), \(left) from now, because you said yes when it asked. Then Revoke \(then). Switch off to end it now."
+            let then = pane == .localNetwork ? "blocks local connections" : "restores the previous internet limit"
+            return "\(row.name) has \(pane.title) until \(until.formatted(date: .omitted, time: .shortened)), \(left) from now. Then Revoke \(then). Change the time or choose Keep On above, or switch off to end access."
+        }
+        if let minutes = settings.profile(for: row.client.key).networkMinutes(pane) {
+            if row.availableTimers.contains(pane) {
+                return "Switch on for \(Settings.describe(minutes: minutes)). Choose Keep On afterward to remove the timer."
+            }
+            if pane == .localNetwork && row.isBlockedFromLocalNetwork && row.entries[pane]?.access == .denied {
+                return "Switch on to review Local Network in System Settings first. Then start the timer in Revoke."
+            }
         }
         if pane == .running {
             return row.isRunning
@@ -786,7 +876,7 @@ struct PanelView: View {
             let kept = hosts.isEmpty ? "off the internet altogether, until you add its model's hosts in Settings"
                 : "to \(hosts.formatted(.list(type: .and))) on the internet"
             return row.isInternetLimited
-                ? "Revoke is keeping \(row.name), and the commands it starts, \(kept). Switch on to give it the whole internet again."
+                ? "Revoke is keeping \(row.name), and the commands it starts, \(kept). Switch on for the whole internet or choose Allow Temporarily for a timer."
                 : "\(row.name) can reach anywhere on the internet. Switch off to keep it, and the commands it starts, \(kept). Your local network has its own switch."
         }
         if pane == .links, let links = model.snapshot.links[row.client] {
@@ -804,14 +894,23 @@ struct PanelView: View {
         }
         if pane == .localNetwork && filter.isOn {
             if row.isBlockedFromLocalNetwork {
-                return "Revoke is keeping \(row.name) off your local network. Switch on to stop blocking it."
+                if row.entries[pane]?.access == .denied {
+                    return "Both Revoke and macOS block \(row.name). Switch on to lift Revoke’s block and open System Settings."
+                }
+                return "Revoke is keeping \(row.name) off your local network. Switch on to lift the block or choose Allow Temporarily for a timer."
             }
             return row.isAllowed(pane)
                 ? "\(row.name) can reach your local network. Switch off to block it."
                 : "Off in System Settings. Switching it on opens it."
         }
         guard row.isAllowed(pane) else {
+            if let guidance = pane.scopedGuidance {
+                return "Review access in System Settings. " + guidance
+            }
             return "Off. Switching it on opens System Settings."
+        }
+        if row.entries[pane]?.isLimited == true, row.client.bundleID != nil {
+            return "\(row.name) has limited access. Review the scope in System Settings. Switch off to reset the whole column for this app."
         }
         if pane.tccutilServices.isEmpty || row.client.bundleID == nil {
             return "\(row.name) has \(pane.title). Only System Settings can change this, so switching it off opens it."

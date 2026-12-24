@@ -7,8 +7,14 @@ final class Settings: ObservableObject {
     /// Apps from these developers are watched unless unchecked.
     static var watchedVendors: Set<String> { Client.watchedVendors }
     static let timeLimits = [15, 30, 60, 120, 240]
+    static let timerChoices = [1, 5, 10] + timeLimits
 
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
+    private struct SavedProfile: Codable {
+        var choices: PermissionProfile
+        var limitStart: Date?
+    }
+    @Published private var profiles: [String: SavedProfile]
     /// Runs after every change, so the model can check deadlines again.
     var onChange: (() -> Void)?
 
@@ -88,7 +94,15 @@ final class Settings: ObservableObject {
         init(_ pair: (key: Link, value: LinkOwner)) { (link, owner) = pair }
     }
 
-    init() {
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        let savedProfiles = defaults.dictionary(forKey: "permissionProfiles") ?? [:]
+        profiles = savedProfiles.compactMapValues { value -> SavedProfile? in
+            guard let data = value as? Data,
+                  var saved = try? JSONDecoder().decode(SavedProfile.self, from: data) else { return nil }
+            saved.choices = saved.choices.validated
+            return saved
+        }
         revokeOnQuit = defaults.bool(forKey: "revokeOnQuit")
         revokeAfterLimit = defaults.bool(forKey: "revokeAfterLimit")
         let minutes = defaults.integer(forKey: "limitMinutes")
@@ -106,6 +120,67 @@ final class Settings: ObservableObject {
         linksBlocked = Set(defaults.stringArray(forKey: "linksBlocked") ?? [])
         let saved = defaults.data(forKey: "linkOwners").flatMap { try? JSONDecoder().decode([SavedOwner].self, from: $0) }
         linkOwners = Dictionary((saved ?? []).map { ($0.link, $0.owner) }, uniquingKeysWith: { $1 })
+    }
+
+    var profiledClients: [Client] {
+        profiles.compactMap { $0.value.choices == PermissionProfile() ? nil : .bundle($0.key) }
+    }
+
+    func profile(for id: String) -> PermissionProfile {
+        profiles[id]?.choices ?? PermissionProfile()
+    }
+
+    func setProfile(_ choices: PermissionProfile, for id: String, now: Date = Date()) {
+        let previous = profile(for: id)
+        let next = choices.validated
+        guard previous != next else { return }
+        var start = profiles[id]?.limitStart
+        if previous.limitMinutes != next.limitMinutes {
+            // Start a newly selected limit now. Returning to a global limit
+            // also gets a fresh interval, even if older grants are still on.
+            let enabled = next.limitMinutes.map { $0 > 0 } ?? revokeAfterLimit
+            start = enabled ? now : nil
+        }
+        let saved = SavedProfile(choices: next, limitStart: start)
+        profiles[id] = next == PermissionProfile() && start == nil ? nil : saved
+        defaults.set(profiles.compactMapValues { try? JSONEncoder().encode($0) }, forKey: "permissionProfiles")
+        onChange?()
+    }
+
+    var hasTimeLimits: Bool {
+        revokeAfterLimit || profiles.values.contains { ($0.choices.limitMinutes ?? 0) > 0 }
+    }
+
+    func timeLimit(for client: Client) -> AccessLimit? {
+        guard let id = client.bundleID, isWatched(client) else { return nil }
+        let saved = profiles[id]
+        let start = saved?.limitStart ?? .distantPast
+        if let minutes = saved?.choices.limitMinutes {
+            return minutes == 0 ? nil : AccessLimit(minutes: minutes, start: start)
+        }
+        guard revokeAfterLimit else { return nil }
+        return AccessLimit(minutes: limitMinutes, start: max(limitStart, start))
+    }
+
+    func shouldRevoke(_ client: Client, on trigger: RevocationTrigger) -> Bool {
+        guard let id = client.bundleID, isWatched(client) else { return false }
+        switch trigger {
+        case .manual: return true
+        case .quit(let vendor):
+            return client.vendor == vendor && (profile(for: id).revokeOnQuit ?? revokeOnQuit)
+        case .sleepOrLock:
+            return profile(for: id).revokeOnSleepOrLock ?? revokeOnSleepOrLock
+        }
+    }
+
+    func limitsInternetOnRevoke(_ id: String) -> Bool {
+        profile(for: id).revokeLimitsInternet ?? revokeLimitsInternet
+    }
+
+    /// One answer covers the whole chain. Never offer more timed access
+    /// than requested or than any of the affected apps would normally get.
+    func requestMinutes(_ requested: Int, for ids: [String], pane: Pane) -> Int {
+        ids.reduce(requested) { min($0, profile(for: $1).networkMinutes(pane) ?? requested) }
     }
 
     func isWatched(_ client: Client) -> Bool {

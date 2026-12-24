@@ -5,6 +5,39 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). Each release's notes on GitHub come
 from its section below.
 
+## [Unreleased]
+
+### Added
+
+- Set separate Local Network and Internet timers, automatic revocation rules,
+  and Internet restrictions for each app in Permission Profile. Timed requests
+  use the shortest applicable duration. The panel also shows the first
+  automatic deadline for apps with no dated privacy grants.
+- Start a Local Network or Internet timer from Allow Temporarily in the panel
+  without waiting for an app to ask. Change Time lets you shorten or extend a
+  running timer without interrupting access.
+- Choose Keep On in a network request or beside a running timer to keep that
+  access on without disconnecting. Automatic revocation settings still apply.
+- Skydive has its own row when registered with macOS. Right-click an app to
+  review access, including when Revoke lacks Full Disk Access.
+- On macOS 27.3, the helper explains how to choose individual apps and folders.
+  Device Control resets include per-app control, and Files & Folders resets
+  include private folders. Earlier versions keep their existing controls.
+- Reset Photos, Contacts, Calendars, and Reminders separately under Other.
+
+### Fixed
+
+- Settings rechecks pending network extension approval when you return from
+  System Settings, even if Revoke relaunched during setup.
+- Settings lists open apps, other than Apple's, even before they request a
+  privacy permission.
+- The profile editor scrolls on small displays with Save and Cancel in reach.
+- Watched apps with network restrictions or timers stay in the panel after
+  quitting so Revoke All Watched can still reach them.
+- Network requests wait for the filter’s response before returning yes.
+- The Revoke button stays available when a temporary Internet grant is all
+  that remains to take back.
+
 ## [1.7.1] - 2026-11-24
 
 ### Fixed

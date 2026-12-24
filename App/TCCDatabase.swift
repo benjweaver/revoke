@@ -41,7 +41,9 @@ enum TCCDatabase {
                 let value = sqlite3_column_int(statement, 3)
                 let since = Date(timeIntervalSince1970: TimeInterval(sqlite3_column_int64(statement, 4)))
                 rows.append((client, pane, Entry(access: value == 2 || value == 3 ? .allowed : .denied,
-                                                 since: since, isAppleSystem: isAppleSystem(statement, 5))))
+                                                 since: since,
+                                                 isLimited: value == 3 || service == "kTCCServiceAccessibilityPerTarget",
+                                                 isAppleSystem: isAppleSystem(statement, 5))))
             case SQLITE_DONE:
                 return rows
             default:

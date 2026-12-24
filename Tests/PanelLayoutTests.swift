@@ -10,6 +10,18 @@ struct PanelLayoutTests {
         }
     }
 
+    @Test func settingsAndProfileFitShortDesktops() {
+        for height: CGFloat in [400, 495, 640, 780, 1200] {
+            let settings = PanelLayout.settingsHeight(visibleHeight: height)
+            let profile = PanelLayout.profileHeight(visibleHeight: height)
+            #expect(settings + 32 <= height)
+            #expect(profile < settings)
+            #expect(profile >= 300)
+        }
+        #expect(PanelLayout.settingsHeight(visibleHeight: 900) == 700)
+        #expect(PanelLayout.profileHeight(visibleHeight: 900) == 620)
+    }
+
     @Test func narrowsToFitASmallScreen() {
         // An 800-point screen, like a virtual machine's: the panel used to be cut off.
         let width = PanelLayout.width(forScreenWidth: 800)
@@ -82,7 +94,7 @@ struct PanelLayoutTests {
         // What opens the lock comes first, as before.
         #expect(status(running: ["Claude", "Claude"], onForNow: ["ChatGPT"]) == "Claude is running")
         #expect(status(exposed: ["Claude"], running: ["ChatGPT"], onForNow: ["ChatGPT"]) == "Claude has access")
-        #expect(status(onForNow: ["Claude"], canReadTCC: false) == "Needs Full Disk Access to show status")
+        #expect(status(onForNow: ["Claude"], canReadTCC: false) == "Some macOS permissions are hidden")
     }
 
     @Test func theColumnTitlesKeepTheirHeight() {

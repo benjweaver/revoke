@@ -28,9 +28,9 @@ final class ControlService: NSObject, NSXPCListenerDelegate, FilterControl, @unc
         }
     }
 
-    private let lists = Mutex(Lists(
-        blocked: Set(UserDefaults.standard.stringArray(forKey: ControlService.key) ?? []),
-        allowedUntil: UserDefaults.standard.dictionary(forKey: ControlService.allowedKey) as? [String: Date] ?? [:]))
+    private let defaults: UserDefaults
+    private let currentDate: @Sendable () -> Date
+    private let lists: Mutex<Lists>
     private static let limitedKey = "limited"
     private static let openKey = "openUntil"
 
@@ -46,9 +46,20 @@ final class ControlService: NSObject, NSXPCListenerDelegate, FilterControl, @unc
         }
     }
 
-    private let limits = Mutex(Limits(
-        hosts: UserDefaults.standard.dictionary(forKey: ControlService.limitedKey) as? [String: [String]] ?? [:],
-        openUntil: UserDefaults.standard.dictionary(forKey: ControlService.openKey) as? [String: Date] ?? [:]))
+    private let limits: Mutex<Limits>
+
+    init(defaults: UserDefaults = .standard, currentDate: @escaping @Sendable () -> Date = Date.init) {
+        self.currentDate = currentDate
+        self.defaults = defaults
+        lists = Mutex(Lists(
+            blocked: Set(defaults.stringArray(forKey: Self.key) ?? []),
+            allowedUntil: defaults.dictionary(forKey: Self.allowedKey) as? [String: Date] ?? [:]))
+        limits = Mutex(Limits(
+            hosts: defaults.dictionary(forKey: Self.limitedKey) as? [String: [String]] ?? [:],
+            openUntil: defaults.dictionary(forKey: Self.openKey) as? [String: Date] ?? [:]))
+        super.init()
+    }
+
     /// Called when the first app is limited or the last one isn't any more, since the
     /// filter then starts or stops looking at connections to the internet. Set once,
     /// before `start`.
@@ -70,7 +81,7 @@ final class ControlService: NSObject, NSXPCListenerDelegate, FilterControl, @unc
     var isEmpty: Bool { lists.withLock { $0.blocked.isEmpty } }
 
     func blocks(any identifiers: Set<String>) -> Bool {
-        lists.withLock { !$0.inForce(at: Date()).isDisjoint(with: identifiers) }
+        lists.withLock { !$0.inForce(at: currentDate()).isDisjoint(with: identifiers) }
     }
 
     /// Whether any app is limited, now or once its time with the whole internet is up.
@@ -81,7 +92,7 @@ final class ControlService: NSObject, NSXPCListenerDelegate, FilterControl, @unc
     /// limited apps may only go where both may.
     func internetHosts(for identifiers: Set<String>) -> [String]? {
         limits.withLock { limits in
-            let lists = limits.inForce(at: Date()).filter { identifiers.contains($0.key) }.map { Set($0.value) }
+            let lists = limits.inForce(at: currentDate()).filter { identifiers.contains($0.key) }.map { Set($0.value) }
             guard var allowed = lists.first else { return nil }
             for list in lists.dropFirst() { allowed.formIntersection(list) }
             return allowed.sorted()
@@ -122,7 +133,7 @@ final class ControlService: NSObject, NSXPCListenerDelegate, FilterControl, @unc
 
     func allow(_ identifiers: [String], minutes: Int, reply: @escaping @Sendable ([String]) -> Void) {
         let minutes = min(max(minutes, 1), Self.maxMinutes)
-        let until = Date().addingTimeInterval(TimeInterval(minutes * 60))
+        let until = currentDate().addingTimeInterval(TimeInterval(minutes * 60))
         let list = change { lists in
             for identifier in identifiers where lists.blocked.contains(identifier) { lists.allowedUntil[identifier] = until }
         }
@@ -160,7 +171,7 @@ final class ControlService: NSObject, NSXPCListenerDelegate, FilterControl, @unc
 
     func allowInternet(_ identifiers: [String], minutes: Int, reply: @escaping @Sendable ([String]) -> Void) {
         let minutes = min(max(minutes, 1), Self.maxMinutes)
-        let until = Date().addingTimeInterval(TimeInterval(minutes * 60))
+        let until = currentDate().addingTimeInterval(TimeInterval(minutes * 60))
         let list = changeLimits { limits in
             for identifier in identifiers where limits.hosts[identifier] != nil { limits.openUntil[identifier] = until }
         }
@@ -169,7 +180,7 @@ final class ControlService: NSObject, NSXPCListenerDelegate, FilterControl, @unc
     }
 
     func getAllowances(reply: @escaping @Sendable ([String: Date], [String: Date]) -> Void) {
-        let now = Date()
+        let now = currentDate()
         let local = lists.withLock { lists in
             lists.allowedUntil.filter { $0.value > now && lists.blocked.contains($0.key) }
         }
@@ -185,11 +196,11 @@ final class ControlService: NSObject, NSXPCListenerDelegate, FilterControl, @unc
             let before = limits.hosts
             let beforeOpen = limits.openUntil
             body(&limits)
-            let now = Date()
+            let now = currentDate()
             limits.openUntil = limits.openUntil.filter { $0.value > now && limits.hosts[$0.key] != nil }
             if before != limits.hosts || beforeOpen != limits.openUntil {
-                UserDefaults.standard.set(limits.hosts, forKey: Self.limitedKey)
-                UserDefaults.standard.set(limits.openUntil, forKey: Self.openKey)
+                defaults.set(limits.hosts, forKey: Self.limitedKey)
+                defaults.set(limits.openUntil, forKey: Self.openKey)
             }
             return (limits.inForce(at: now).keys.sorted(), before.isEmpty != limits.hosts.isEmpty)
         }
@@ -203,12 +214,12 @@ final class ControlService: NSObject, NSXPCListenerDelegate, FilterControl, @unc
         lists.withLock { lists in
             let before = (lists.blocked, lists.allowedUntil)
             body(&lists)
-            let now = Date()
+            let now = currentDate()
             // Times that have passed, or belong to apps no longer blocked, are done with.
             lists.allowedUntil = lists.allowedUntil.filter { $0.value > now && lists.blocked.contains($0.key) }
             if before != (lists.blocked, lists.allowedUntil) {
-                UserDefaults.standard.set(lists.blocked.sorted(), forKey: Self.key)
-                UserDefaults.standard.set(lists.allowedUntil, forKey: Self.allowedKey)
+                defaults.set(lists.blocked.sorted(), forKey: Self.key)
+                defaults.set(lists.allowedUntil, forKey: Self.allowedKey)
             }
             return lists.inForce(at: now).sorted()
         }

@@ -20,11 +20,15 @@ enum AppInfo {
         "com.anthropic.claude-code": "Claude Code",
     ]
 
+    /// A separate app inside ChatGPT with its own control and recording grants.
+    static let skydive = "com.openai.sky.dive"
+
     /// A line under the name for apps whose name alone doesn't say what they are.
     private static let roles = [
         "com.anthropic.claude-code": "Runs Claude's Code tab",
         // OpenAI renamed the Codex app ChatGPT, keeping Codex's bundle ID.
         "com.openai.codex": "Includes Codex",
+        skydive: "Part of ChatGPT",
         // A background app of its own, which macOS also calls ChatGPT Computer Use.
         "com.openai.sky.CUAService": "ChatGPT's computer use agent",
         // The bundle ID is a ToDesktop id, and the agent runs as the editor.

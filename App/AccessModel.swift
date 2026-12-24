@@ -28,6 +28,12 @@ struct Row: Identifiable {
 
     var id: Client { client }
 
+    var availableTimers: [Pane] {
+        Allowances.availableTimers(for: client, filterIsOn: canBlockLocalNetwork,
+                                   localBlocked: isBlockedFromLocalNetwork, localAccess: entries[.localNetwork]?.access,
+                                   internetLimited: isInternetLimited)
+    }
+
     /// When this access ends, if it's on only for now.
     func allowedUntil(_ pane: Pane) -> Date? {
         switch pane {
@@ -90,7 +96,10 @@ final class AccessModel: ObservableObject {
     /// The time the panel counts minutes from. It moves while something is on for now.
     @Published private(set) var clock = Date()
     private var allowanceTimer: Timer?
+    /// How many times in a row the filter hasn't said what's on for now.
+    private var missedAnswers = 0
 
+    @Published var profileTarget: ProfileTarget?
     private let settings: Settings
     let filter: NetworkFilter
     private var notifyToken = NOTIFY_TOKEN_INVALID
@@ -131,7 +140,8 @@ final class AccessModel: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] apps in
                 let ids = Set(apps.compactMap(\.bundleIdentifier))
-                let appIDs = Set(apps.compactMap { Self.containingAppID($0) ?? $0.bundleIdentifier })
+                var appIDs = Set(apps.compactMap { Self.containingAppID($0) ?? $0.bundleIdentifier })
+                if ids.contains(AppInfo.skydive) { appIDs.insert(AppInfo.skydive) }
                 if ids != self?.runningIDs { self?.runningIDs = ids }
                 if appIDs != self?.runningAppIDs { self?.runningAppIDs = appIDs }
                 self?.noteRunning(appIDs)
@@ -160,6 +170,13 @@ final class AccessModel: ObservableObject {
             for (client, access) in decisions {
                 next.entries[client, default: [:]][.localNetwork] = Entry(access: access)
             }
+        }
+        // Skydive can need its own network rules before it asks for screen access.
+        let skydive = Client.bundle(AppInfo.skydive)
+        if next.entries[skydive] == nil, AppInfo.isInstalled(skydive) { next.entries[skydive] = [:] }
+        // Profiles stay editable after an app quits, even with no privacy entries.
+        for client in settings.profiledClients where next.entries[client] == nil && AppInfo.isInstalled(client) {
+            next.entries[client] = [:]
         }
         next.links = readLinks(known: next.entries.keys)
         for (client, links) in next.links {
@@ -207,9 +224,17 @@ final class AccessModel: ObservableObject {
         return result
     }
 
+    /// Keep apps with network rules available even after they quit, including
+    /// when Revoke can't read the system privacy list.
+    private var networkClients: Set<Client> {
+        guard filter.isOn else { return [] }
+        return allowances.clients(blocked: settings.localNetworkBlocked, limited: settings.internetLimited)
+            .filter(AppInfo.isInstalled)
+    }
+
     /// Every watched app, by bundle ID, running or in a list.
     private var watchedBundleIDs: [String] {
-        Set(snapshot.entries.keys).union(settings.addedClients).union(runningAppIDs.map(Client.bundle))
+        Set(snapshot.entries.keys).union(settings.addedClients).union(networkClients).union(runningAppIDs.map(Client.bundle))
             .filter(settings.isWatched).compactMap(\.bundleID)
     }
 
@@ -220,12 +245,8 @@ final class AccessModel: ObservableObject {
     /// a worry worth a row unless they're watched.
     func rows(watched: Bool) -> [Row] {
         var all = snapshot.entries
-        // Without Full Disk Access, apps watched by choice still get a row of question marks.
-        if watched && !snapshot.canReadTCC {
-            for client in settings.addedClients where all[client] == nil { all[client] = [:] }
-        }
-        // A running watched app gets a row even when it's in no list, to stop it from.
         if watched {
+            for client in networkClients.union(settings.addedClients) where all[client] == nil { all[client] = [:] }
             for id in runningAppIDs.union(stoppableIDs) where all[.bundle(id)] == nil && settings.isWatched(.bundle(id)) {
                 all[.bundle(id)] = [:]
             }
@@ -270,7 +291,7 @@ final class AccessModel: ObservableObject {
     private func makeRows(_ entries: [Client: [Pane: Entry]]) -> [Row] {
         entries.map { client, entries in
             Row(client: client, name: AppInfo.name(client), icon: AppInfo.icon(client),
-                entries: entries, deadline: deadline(for: entries),
+                entries: entries, deadline: deadline(for: client, entries: entries),
                 isBlockedFromLocalNetwork: isBlockedFromLocalNetwork(client),
                 isInternetLimited: isInternetLimited(client),
                 canBlockLocalNetwork: filter.isOn,
@@ -328,7 +349,20 @@ final class AccessModel: ObservableObject {
 
     /// Every installed app the settings could list, watched ones first.
     var knownClients: [Client] {
-        Set(snapshot.entries.keys).union(settings.addedClients).filter { !isMissing($0) && !isHidden($0) }.sorted {
+        let running = runningAppIDs.union(stoppableIDs).map(Client.bundle).filter(settings.isWatched)
+        // A newly opened app can have no privacy entries, especially without
+        // Full Disk Access. Offer it in Settings before the first grant. Merely
+        // listing it here doesn't add it to the watched set or the panel. Finder and
+        // the rest of Apple's apps wait until they're in a list: watching one by
+        // mistake would have Stop All Apps stop it.
+        let openApps = NSWorkspace.shared.runningApplications.compactMap { app -> Client? in
+            guard app.activationPolicy == .regular, let id = app.bundleIdentifier else { return nil }
+            let client = Client.bundle(id)
+            return client.isApple ? nil : client
+        }
+        let known = Set(snapshot.entries.keys).union(settings.addedClients).union(networkClients)
+            .union(running).union(openApps)
+        return known.filter { !isMissing($0) && !isHidden($0) }.sorted {
             let (a, b) = (settings.isWatched($0), settings.isWatched($1))
             if a != b { return a }
             return AppInfo.name($0).localizedStandardCompare(AppInfo.name($1)) == .orderedAscending
@@ -346,7 +380,13 @@ final class AccessModel: ObservableObject {
     /// can change command-line tools, so those open it. Local Network is Revoke's
     /// own block once the network filter is on, and System Settings' switch before.
     func set(_ pane: Pane, on: Bool, for client: Client) {
-        if pane == .running {
+        if on, filter.isOn, let id = client.bundleID, let minutes = settings.profile(for: id).networkMinutes(pane) {
+            if pane == .localNetwork, snapshot.entries[client]?[pane]?.access == .denied {
+                if let url = pane.settingsURL { NSWorkspace.shared.open(url) }
+            } else {
+                setTimer(pane, for: client, duration: .timed(minutes))
+            }
+        } else if pane == .running {
             if on { open(client) } else { stop(client) }
         } else if pane == .internet {
             setInternetLimited(!on, for: client)
@@ -388,7 +428,7 @@ final class AccessModel: ObservableObject {
             // On gives the whole internet back to those that are limited; off limits
             // every watched app, each to its own developer's hosts.
             for row in rows where row.client.bundleID != nil && row.isInternetLimited == on {
-                setInternetLimited(!on, for: row.client)
+                set(pane, on: on, for: row.client)
             }
         } else if pane == .links {
             if on {
@@ -404,11 +444,20 @@ final class AccessModel: ObservableObject {
             let clients = rows.map(\.client)
             let ids = clients.compactMap(\.bundleID)
             if on {
-                let unblocked = ids.filter(settings.localNetworkBlocked.contains)
-                if !unblocked.isEmpty { setLocalNetworkBlocked(false, for: unblocked) }
-                if clients.contains(where: { snapshot.entries[$0]?[.localNetwork]?.access == .denied }),
-                   !clients.contains(where: { snapshot.entries[$0]?[.localNetwork]?.access == .allowed }),
-                   let url = pane.settingsURL {
+                let lift = Allowances.liftingLocalNetwork(
+                    ids.filter(settings.localNetworkBlocked.contains),
+                    minutes: { settings.profile(for: $0).localNetworkMinutes },
+                    access: { snapshot.entries[.bundle($0)]?[.localNetwork]?.access })
+                for (id, minutes) in lift.timed { setTimer(pane, for: .bundle(id), duration: .timed(minutes)) }
+                if !lift.ongoing.isEmpty { setLocalNetworkBlocked(false, for: lift.ongoing) }
+                // Queued, so it isn't replaced by what the switches above report.
+                if !lift.needSettings.isEmpty {
+                    let names = lift.needSettings.map { AppInfo.name(.bundle($0)) }.sorted().formatted(.list(type: .and))
+                    enqueue { self.note("Allow Local Network for \(names) in System Settings, then start the timer in Revoke") }
+                }
+                let noneAllowed = clients.contains { snapshot.entries[$0]?[.localNetwork]?.access == .denied }
+                    && !clients.contains { snapshot.entries[$0]?[.localNetwork]?.access == .allowed }
+                if noneAllowed || !lift.needSettings.isEmpty, let url = pane.settingsURL {
                     NSWorkspace.shared.open(url)
                 }
             } else {
@@ -421,14 +470,11 @@ final class AccessModel: ObservableObject {
         }
     }
 
-    /// Revokes access for every watched app, or only those from one developer. That
-    /// includes what deleted watched apps left behind.
-    func revokeWatched(panes: [Pane] = Pane.access, vendor: String? = nil, reason: String?) {
-        var clients = Set(snapshot.entries.keys.filter(settings.isWatched))
-        clients.formUnion(settings.addedClients)
-        clients.formUnion(runningAppIDs.union(stoppableIDs).map(Client.bundle).filter(settings.isWatched))
-        if let vendor { clients = clients.filter { $0.vendor == vendor } }
-        revoke(Array(clients), panes: panes, reason: reason)
+    /// Only automatic runs consult the app's quit and sleep preferences.
+    func revokeWatched(panes: [Pane] = Pane.access, trigger: RevocationTrigger = .manual, reason: String?) {
+        let clients = Set(snapshot.entries.keys).union(settings.addedClients).union(networkClients)
+            .union(runningAppIDs.union(stoppableIDs).map(Client.bundle))
+        revoke(clients.filter { settings.shouldRevoke($0, on: trigger) }, panes: panes, reason: reason)
     }
 
     /// Clears the entries deleted apps left behind, all of them or the ones given.
@@ -448,9 +494,10 @@ final class AccessModel: ObservableObject {
 
     /// Reads when each allowance ends, and keeps the minutes moving until the last one
     /// has. When one ends, the filter's lists have changed too, so those are read again.
-    private func readAllowances() async {
-        let now = Date()
+    @discardableResult
+    private func readAllowances() async -> Allowances? {
         let answer = await filter.allowances()
+        let now = Date()
         // With the filter off nothing is on for now. With it on and no answer, the last
         // answer stands, so the timer below asks again rather than stopping for good.
         let read = filter.isOn ? allowances.replaced(by: answer, at: now) : Allowances()
@@ -458,22 +505,46 @@ final class AccessModel: ObservableObject {
         clock = now
         allowanceTimer?.invalidate()
         allowanceTimer = nil
-        guard let end = read.nextEnd else { return }
+        // A missed first reply would otherwise leave no timer to refresh the
+        // panel after a grant.
+        let retry = answer == nil && filter.isOn
+        missedAnswers = retry ? missedAnswers + 1 : 0
+        let end = read.nextEnd
         // Each half minute, or just after the first one ends, whichever comes first.
-        let wake = min(end.addingTimeInterval(1), now.addingTimeInterval(30))
+        var wakes = end.map { [$0.addingTimeInterval(1), now.addingTimeInterval(30)] } ?? []
+        if retry { wakes.append(now.addingTimeInterval(Allowances.retryDelay(misses: missedAnswers))) }
+        guard let wake = wakes.min() else { return answer }
         let timer = Timer(fire: wake, interval: 0, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                if Date() >= end { self.readFilterBlocklist() } else { Task { await self.readAllowances() } }
+                if retry {
+                    // Ask outside the queue, which would disable the panel's switches and
+                    // report the same error each time. Once the filter answers, read its
+                    // lists again.
+                    Task { if await self.readAllowances() != nil { self.readFilterBlocklist() } }
+                } else if let end, Date() >= end {
+                    self.readFilterBlocklist()
+                } else {
+                    Task { await self.readAllowances() }
+                }
             }
         }
         RunLoop.main.add(timer, forMode: .common)
         allowanceTimer = timer
+        return answer
     }
 
-    /// Ends access that's on for now, as the person asked: the same as switching it off.
-    func endAllowance(_ pane: Pane, for client: Client) {
-        set(pane, on: false, for: client)
+    /// A choice in the panel applies to one switch. The filter changes its
+    /// deadline or lifts its restriction without an intervening block.
+    func setTimer(_ pane: Pane, for client: Client, duration: NetworkDuration, replacing end: Date? = nil) {
+        guard let id = client.bundleID, filter.isOn else { return }
+        if end == nil {
+            guard case .timed = duration,
+                  Allowances.availableTimers(for: client, filterIsOn: filter.isOn,
+                      localBlocked: isBlockedFromLocalNetwork(client), localAccess: snapshot.entries[client]?[.localNetwork]?.access,
+                      internetLimited: isInternetLimited(client)).contains(pane) else { return }
+        }
+        allowNetwork(pane, for: [id], duration: duration, replacing: end)
     }
 
     /// Shows the network filter's own list of blocked apps in the panel.
@@ -495,8 +566,7 @@ final class AccessModel: ObservableObject {
         }
     }
 
-    /// A Local Network switch in the panel, sent to the network filter. This is the
-    /// only way Revoke lifts a block: automatic revocations only add them.
+    /// A Local Network switch in the panel, sent to the network filter.
     private func setLocalNetworkBlocked(_ block: Bool, for ids: [String]) {
         let names = ids.map { AppInfo.name(.bundle($0)) }.sorted().formatted(.list(type: .and))
         enqueue {
@@ -510,33 +580,6 @@ final class AccessModel: ObservableObject {
                 text = block ? "Blocked Local Network for \(names)" : "Stopped blocking Local Network for \(names)"
             case .failure(let error):
                 text = "Couldn't \(block ? "block" : "stop blocking") Local Network for \(names): \(error.localizedDescription)"
-                isError = true
-            }
-            log.notice("\(text, privacy: .public)")
-            self.lastActivity = Activity(text: text, isError: isError)
-        }
-    }
-
-    /// Lets blocked apps reach the local network for a while, after the person said yes
-    /// to a request. The filter keeps the time and blocks them again itself, so the
-    /// block comes back even if Revoke has quit; the timer here only brings the panel
-    /// up to date.
-    func allowLocalNetwork(_ ids: [String], minutes: Int, name: String) {
-        let duration = Settings.describe(minutes: minutes)
-        enqueue {
-            let text: String
-            var isError = false
-            switch await self.filter.allow(ids, minutes: minutes) {
-            case .success(let list):
-                self.settings.adoptLocalNetworkBlocked(list)
-                await self.readAllowances()
-                text = "Allowed Local Network for \(name) for \(duration), as you said"
-                let timer = Timer(timeInterval: TimeInterval(minutes * 60) + 1, repeats: false) { _ in
-                    MainActor.assumeIsolated { self.readFilterBlocklist() }
-                }
-                RunLoop.main.add(timer, forMode: .common)
-            case .failure(let error):
-                text = "Couldn't allow Local Network for \(name): \(error.localizedDescription)"
                 isError = true
             }
             log.notice("\(text, privacy: .public)")
@@ -559,7 +602,7 @@ final class AccessModel: ObservableObject {
     }
 
     /// The panel's choice between the whole internet and the app's model provider
-    /// only. Like the Local Network switch, lifting a limit only ever starts here.
+    /// only. Network requests can also lift a limit with the person's consent.
     func setInternetLimited(_ limit: Bool, for client: Client) {
         guard let id = client.bundleID else { return }
         let name = AppInfo.name(client)
@@ -588,28 +631,67 @@ final class AccessModel: ObservableObject {
         }
     }
 
-    /// Gives limited apps the whole internet for a while, after the person said yes to
-    /// a request. The filter keeps the time and limits them again itself.
-    func allowInternet(_ ids: [String], minutes: Int, name: String) {
-        let duration = Settings.describe(minutes: minutes)
+    enum NetworkDuration {
+        case timed(Int)
+        case ongoing
+    }
+
+    /// The same filter operations serve the request dialog and the panel.
+    /// A waiting command should only hear yes once the filter has replied.
+    func allowNetwork(_ pane: Pane, for ids: [String], duration: NetworkDuration, replacing end: Date? = nil,
+                      completion: @escaping (Bool) -> Void = { _ in }) {
+        guard !ids.isEmpty, pane == .localNetwork || pane == .internet else { return completion(false) }
+        let names = ids.map { AppInfo.name(.bundle($0)) }.sorted().formatted(.list(type: .and))
+        let access = pane == .internet ? "the whole internet" : pane.title
         enqueue {
-            let text: String
-            var isError = false
-            switch await self.filter.allowInternet(ids, minutes: minutes) {
-            case .success(let list):
-                self.settings.adoptInternetLimited(list)
-                await self.readAllowances()
-                text = "Allowed the whole internet for \(name) for \(duration), as you said"
-                let timer = Timer(timeInterval: TimeInterval(minutes * 60) + 1, repeats: false) { _ in
-                    MainActor.assumeIsolated { self.readFilterBlocklist() }
+            if let end {
+                let current = await self.filter.allowances()
+                let now = Date()
+                guard let current, ids.allSatisfy({ current.matches(pane, id: $0, end: end, now: now) }) else {
+                    await self.refreshFilterLists()
+                    self.lastActivity = Activity(text: "Couldn't confirm the timer for \(names). Check the switch again.", isError: true)
+                    return completion(false)
                 }
-                RunLoop.main.add(timer, forMode: .common)
+            }
+            let result: Result<[String], NetworkFilter.Failure>
+            let detail: String
+            switch duration {
+            case .timed(let minutes):
+                detail = "for \(Settings.describe(minutes: minutes))"
+                result = pane == .internet
+                    ? await self.filter.allowInternet(ids, minutes: minutes)
+                    : await self.filter.allow(ids, minutes: minutes)
+            case .ongoing:
+                detail = "without a timer"
+                result = pane == .internet
+                    ? await self.filter.unlimitInternet(ids)
+                    : await self.filter.unblock(ids)
+            }
+            let text: String
+            let succeeded: Bool
+            switch result {
+            case .success(let list):
+                if pane == .internet { self.settings.adoptInternetLimited(list) }
+                else { self.settings.adoptLocalNetworkBlocked(list) }
+                let current = await self.readAllowances()
+                // The filter ignores timer requests for unrestricted apps.
+                // An empty effective blocklist alone doesn't confirm a timer.
+                switch duration {
+                case .timed:
+                    succeeded = Set(ids).isDisjoint(with: list)
+                        && ids.allSatisfy { current?.deadline(pane, id: $0) != nil }
+                case .ongoing:
+                    succeeded = Set(ids).isDisjoint(with: list)
+                }
+                text = succeeded ? "Allowed \(access) for \(names) \(detail)"
+                    : "Couldn’t confirm \(access) for \(names). Check the switch again."
             case .failure(let error):
-                text = "Couldn't allow the internet for \(name): \(error.localizedDescription)"
-                isError = true
+                text = "Couldn't allow \(access) for \(names): \(error.localizedDescription)"
+                succeeded = false
             }
             log.notice("\(text, privacy: .public)")
-            self.lastActivity = Activity(text: text, isError: isError)
+            self.lastActivity = Activity(text: text, isError: !succeeded)
+            completion(succeeded)
         }
     }
 
@@ -661,9 +743,9 @@ final class AccessModel: ObservableObject {
         // than one kind of access is being taken, so the Local Network switch by
         // itself leaves it. An app that isn't limited is left alone, as Internet is a
         // choice per app that no revocation makes, unless the person chose in Settings
-        // to have revoking limit the internet too. Then every app here is limited.
+        // or the app’s profile to have revoking limit the internet too.
         if panes.count > 1, panes.contains(.localNetwork), filter.isOn {
-            for id in installed where settings.revokeLimitsInternet || allowances.internet[id] != nil {
+            for id in installed where settings.limitsInternetOnRevoke(id) || allowances.internet[id] != nil {
                 switch await filter.limitInternet([id], hosts: internetHosts(for: .bundle(id))) {
                 case .success(let list): settings.adoptInternetLimited(list)
                 case .failure(let error): filterFailure = filterFailure ?? error.localizedDescription
@@ -930,11 +1012,11 @@ final class AccessModel: ObservableObject {
 
     // MARK: - Automatic revoking
 
-    /// Quitting a watched app revokes every watched app from its developer, once
+    /// Quitting a watched app revokes opted-in apps from its developer once
     /// none of that developer's watched apps still have windows open. Quitting
     /// ChatGPT also covers Codex Computer Use, which runs in the background.
     func appDidQuit(_ app: NSRunningApplication) {
-        guard settings.revokeOnQuit, app.activationPolicy == .regular,
+        guard app.activationPolicy == .regular,
               let id = app.bundleIdentifier, settings.isWatched(.bundle(id)),
               let vendor = Client.bundle(id).vendor else { return }
         let othersOpen = NSWorkspace.shared.runningApplications.contains { other in
@@ -944,22 +1026,16 @@ final class AccessModel: ObservableObject {
             return client.vendor == vendor && settings.isWatched(client)
         }
         guard !othersOpen else { return }
-        revokeWatched(vendor: vendor, reason: "\(AppInfo.name(.bundle(id))) quit")
+        revokeWatched(trigger: .quit(vendor: vendor), reason: "\(AppInfo.name(.bundle(id))) quit")
     }
 
     func sleepOrLock(reason: String) {
-        guard settings.revokeOnSleepOrLock else { return }
-        revokeWatched(reason: reason)
+        revokeWatched(trigger: .sleepOrLock, reason: reason)
     }
 
-    private func deadline(for entries: [Pane: Entry]) -> Date? {
-        Pane.allCases.filter { $0.tccService != nil }.compactMap { deadline(for: entries[$0]) }.min()
-    }
-
-    private func deadline(for entry: Entry?) -> Date? {
-        guard settings.revokeAfterLimit, let entry, entry.access == .allowed, let since = entry.since
-        else { return nil }
-        return max(since, settings.limitStart).addingTimeInterval(TimeInterval(settings.limitMinutes * 60))
+    private func deadline(for client: Client, entries: [Pane: Entry]) -> Date? {
+        guard let limit = settings.timeLimit(for: client) else { return nil }
+        return limit.nextDeadline(entries: entries, seenRunning: seenRunning[client.key])
     }
 
     /// Notes when Revoke first saw each app running, for the time limit.
@@ -981,27 +1057,26 @@ final class AccessModel: ObservableObject {
     private func enforceTimeLimit() {
         deadlineTimer?.invalidate()
         deadlineTimer = nil
-        guard settings.revokeAfterLimit, pending == 0 else { return }
+        guard settings.hasTimeLimits, pending == 0 else { return }
 
         let now = Date()
-        let limit = TimeInterval(settings.limitMinutes * 60)
         var next: Date?
         func wake(at date: Date) { next = min(next ?? date, date) }
         let clients = Set(snapshot.entries.keys).union(seenRunning.keys.map(Client.bundle))
-        for client in clients where settings.isWatched(client) {
-            guard let id = client.bundleID else { continue }
+        for client in clients {
+            guard let id = client.bundleID, let limit = settings.timeLimit(for: client) else { continue }
             if let retry = limitRetry[id] {
                 if retry > now { wake(at: retry); continue }
                 limitRetry[id] = nil
             }
             var due: [Pane] = []
             for pane in Pane.allCases where pane.tccService != nil {
-                guard let deadline = deadline(for: snapshot.entries[client]?[pane]) else { continue }
+                guard let deadline = limit.deadline(for: snapshot.entries[client]?[pane]) else { continue }
                 if deadline <= now { due.append(pane) } else { wake(at: deadline) }
             }
             var ranTooLong = false
             if let seen = seenRunning[id] {
-                let deadline = max(seen, settings.limitStart).addingTimeInterval(limit)
+                let deadline = limit.deadline(since: seen)
                 if deadline <= now { ranTooLong = true } else { wake(at: deadline) }
             }
             guard !due.isEmpty || ranTooLong else { continue }
@@ -1035,8 +1110,9 @@ final class AccessModel: ObservableObject {
         enqueue {
             await self.perform(ids: [id], panes: panes, reason: "its time limit ran out")
             let now = Date()
+            guard let limit = self.settings.timeLimit(for: client) else { return }
             let stillDue = due.contains { pane in
-                self.deadline(for: self.snapshot.entries[client]?[pane]).map { $0 <= now } ?? false
+                limit.deadline(for: self.snapshot.entries[client]?[pane]).map { $0 <= now } ?? false
             }
             if stillDue { self.limitRetry[id] = now.addingTimeInterval(Self.limitRetryDelay) }
         }

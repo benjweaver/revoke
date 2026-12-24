@@ -52,6 +52,16 @@ enum PanelLayout {
         max(240, screenHeight - screenMargin)
     }
 
+    /// Leave room for the Settings title bar and the inset around its sheet.
+    /// The visible frame already excludes the menu bar and Dock.
+    static func settingsHeight(visibleHeight: CGFloat) -> CGFloat {
+        min(700, max(240, visibleHeight - 48))
+    }
+
+    static func profileHeight(visibleHeight: CGFloat) -> CGFloat {
+        min(620, settingsHeight(visibleHeight: visibleHeight) - 24)
+    }
+
     /// How much of a panel this wide is left for an app's name and the lines under
     /// it, beside its icon.
     static func nameWidth(forPanelWidth width: CGFloat) -> CGFloat {

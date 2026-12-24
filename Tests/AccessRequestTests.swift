@@ -25,6 +25,21 @@ struct AccessRequestTests {
         #expect(asked?.minutes == 10)
     }
 
+    @Test func ongoingAccessRequiresATracedNetworkRequestAndAPersonsChoice() throws {
+        for (name, pane) in [("local-network", Pane.localNetwork), ("internet", .internet)] {
+            let asked = try #require(request("revoke://request?access=\(name)&minutes=always&ongoing=true"))
+            #expect(asked.networkPane == pane)
+            #expect(asked.minutes == AccessRequest.defaultMinutes)
+            #expect(asked.offersOngoingAccess(isClaimed: false))
+            #expect(!asked.offersOngoingAccess(isClaimed: true))
+        }
+        for name in ["accessibility", "full-disk-access", "screen-recording", "input-monitoring"] {
+            let asked = try #require(request("revoke://request?access=\(name)"))
+            #expect(!asked.offersOngoingAccess(isClaimed: false))
+            #expect(asked.networkPane == nil)
+        }
+    }
+
     @Test func keepsTheTimeWithinBounds() {
         #expect(request("revoke://request?access=local-network")?.minutes == AccessRequest.defaultMinutes)
         #expect(request("revoke://request?access=local-network&minutes=0")?.minutes == 1)

@@ -13,12 +13,12 @@ protocol FilterControl {
     func getBlocked(reply: @escaping @Sendable ([String]) -> Void)
     /// Adds apps to the list.
     func block(_ identifiers: [String], reply: @escaping @Sendable ([String]) -> Void)
-    /// Takes apps off the list. The app only asks this when the person switches an
-    /// app's Local Network back on in the panel.
+    /// Takes apps off the list. Also clears the timer for each one.
+    /// Only on the person's say-so, in the panel or a request dialog.
     func unblock(_ identifiers: [String], reply: @escaping @Sendable ([String]) -> Void)
     /// Lets blocked apps through for a while. They stay on the list, and the filter
     /// blocks them again when the time is up, whether or not the app is still running.
-    /// The app only asks this when the person says yes to an app's request.
+    /// Setting a new duration replaces the old deadline without blocking first.
     func allow(_ identifiers: [String], minutes: Int, reply: @escaping @Sendable ([String]) -> Void)
 
     /// The apps kept to their model provider's hosts on the internet at this moment.

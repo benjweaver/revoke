@@ -51,10 +51,27 @@ enum Pane: CaseIterable, Identifiable {
     private static let isRenamed = ProcessInfo.processInfo.isOperatingSystemAtLeast(
         OperatingSystemVersion(majorVersion: 27, minorVersion: 0, patchVersion: 0))
 
+    /// macOS 27.3 moved general automation out of the list for assistive apps.
+    static let supportsScopedAccess = ProcessInfo.processInfo.isOperatingSystemAtLeast(
+        OperatingSystemVersion(majorVersion: 27, minorVersion: 3, patchVersion: 0))
+
+    var scopedGuidance: String? {
+        guard Self.supportsScopedAccess else { return nil }
+        switch self {
+        case .deviceControl:
+            return "Select Choose Apps and add only the app you want controlled. Choose Ask First for that app. Leave Control Your Entire Mac and All Apps off."
+        case .fullDiskAccess:
+            return "Select Choose Folders and add only the project folder. Leave Full Disk Access off."
+        default: return nil
+        }
+    }
+
     var title: String {
         switch self {
         case .running: "Running"
-        case .deviceControl: Self.isRenamed ? "Device Control and Data Access" : "Accessibility"
+        case .deviceControl:
+            Self.supportsScopedAccess ? "System & App Protection Override"
+                : Self.isRenamed ? "Device Control and Data Access" : "Accessibility"
         case .screenRecording: "Screen & System Audio Recording"
         case .inputMonitoring: "Input Monitoring"
         case .fullDiskAccess: "Full Disk Access"
@@ -85,7 +102,9 @@ enum Pane: CaseIterable, Identifiable {
         case .running:
             "\(title): the app, its helpers, or something they started, such as an agent's shells and tools, is running. Off stops all of it."
         case .deviceControl:
-            "\(title): lets the app click, type, and read what's on screen in other apps, which is how AI agents use your Mac."
+            Self.supportsScopedAccess
+                ? "\(title) lets an app control selected apps or the entire Mac. Check each target in System Settings."
+                : "\(title) lets the app click, type, and read what's on screen in other apps."
         case .screenRecording:
             "\(title): lets the app see your screen and hear what your Mac plays."
         case .inputMonitoring:
@@ -134,7 +153,7 @@ enum Pane: CaseIterable, Identifiable {
     /// Accessibility list, so Device Control reads and resets it too.
     var extraTCCServices: [String] {
         switch self {
-        case .deviceControl: ["kTCCServicePostEvent"]
+        case .deviceControl: Self.controlServices(scoped: Self.supportsScopedAccess).dropFirst().map { "kTCCService" + $0 }
         default: []
         }
     }
@@ -144,11 +163,15 @@ enum Pane: CaseIterable, Identifiable {
         allCases.first { $0.tccService == service || $0.extraTCCServices.contains(service) }
     }
 
+    static func controlServices(scoped: Bool) -> [String] {
+        scoped ? ["Accessibility", "PostEvent", "AccessibilityPerTarget"] : ["Accessibility", "PostEvent"]
+    }
+
     /// The names `tccutil reset` takes. System Settings lists System Audio Recording
     /// Only in the screen recording pane, so revoking screen recording revokes both.
     var tccutilServices: [String] {
         switch self {
-        case .deviceControl: ["Accessibility", "PostEvent"]
+        case .deviceControl: Self.controlServices(scoped: Self.supportsScopedAccess)
         case .screenRecording: ["ScreenCapture", "AudioCapture"]
         case .inputMonitoring: ["ListenEvent"]
         case .fullDiskAccess: ["SystemPolicyAllFiles"]
@@ -173,6 +196,11 @@ enum Pane: CaseIterable, Identifiable {
         return URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)")!
     }
 
+    /// The app may not declare a Photos usage key. The system list is the
+    /// place to review it without resetting any previous denial.
+    static let photosURL =
+        URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Photos")!
+
     static let fullDiskAccessURL =
         URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!
 }
@@ -189,8 +217,7 @@ enum OtherAccess: CaseIterable, Identifiable {
     case files
     /// Changing or deleting other apps.
     case appManagement
-    /// Contacts, Calendars, Reminders and Photos.
-    case personalData
+    case contacts, calendars, reminders, photos
     /// Reading and changing the data other apps keep.
     case otherAppsData
     /// Changing system administration files.
@@ -211,7 +238,10 @@ enum OtherAccess: CaseIterable, Identifiable {
         case .microphone: "Microphone"
         case .files: "Files & Folders"
         case .appManagement: "App Management"
-        case .personalData: "Contacts, Calendars, Reminders & Photos"
+        case .contacts: "Contacts"
+        case .calendars: "Calendars"
+        case .reminders: "Reminders"
+        case .photos: "Photos"
         case .otherAppsData: "Other Apps' Data"
         case .systemFiles: "System Administration Files"
         case .developerTools: "Developer Tools"
@@ -229,7 +259,10 @@ enum OtherAccess: CaseIterable, Identifiable {
         case .microphone: "Lets the app use the microphone."
         case .files: "Lets the app read and change what's in Desktop, Documents, and Downloads, and on network and removable volumes."
         case .appManagement: "Lets the app change or delete other apps, Revoke included."
-        case .personalData: "Lets the app read your contacts, calendars, reminders, and photos."
+        case .contacts: "Resets access to your contacts."
+        case .calendars: "Resets access to your calendars."
+        case .reminders: "Resets access to your reminders."
+        case .photos: "Resets photo library access, including adding photos. The app can ask again. Screen Recording can still see photos on screen."
         case .otherAppsData: "Lets the app read and change the data other apps keep in their own folders, without asking you each time."
         case .systemFiles: "Lets the app change system administration files, such as the ones that set up users and network services."
         case .developerTools: "Lets the app run code the system would normally stop and attach to other processes to debug them."
@@ -246,8 +279,12 @@ enum OtherAccess: CaseIterable, Identifiable {
         case .microphone: ["Microphone"]
         case .files: ["SystemPolicyDesktopFolder", "SystemPolicyDocumentsFolder", "SystemPolicyDownloadsFolder",
                       "SystemPolicyNetworkVolumes", "SystemPolicyRemovableVolumes"]
+            + (Pane.supportsScopedAccess ? ["SystemPolicyPrivateFolders"] : [])
         case .appManagement: ["SystemPolicyAppBundles"]
-        case .personalData: ["AddressBook", "Calendar", "Reminders", "Photos"]
+        case .contacts: ["AddressBook"]
+        case .calendars: ["Calendar"]
+        case .reminders: ["Reminders"]
+        case .photos: ["Photos", "PhotosAdd"]
         case .otherAppsData: ["SystemPolicyAppData"]
         case .systemFiles: ["SystemPolicySysAdminFiles"]
         case .developerTools: ["DeveloperTool"]
@@ -269,10 +306,11 @@ enum OtherAccess: CaseIterable, Identifiable {
         case .files, .appManagement, .otherAppsData, .systemFiles, .developerTools, .remoteDesktop: nil
         case .bluetooth: ["NSBluetoothAlwaysUsageDescription"]
         case .speechRecognition: ["NSSpeechRecognitionUsageDescription"]
-        case .personalData: ["NSContactsUsageDescription", "NSCalendarsUsageDescription", "NSCalendarsFullAccessUsageDescription",
-                             "NSCalendarsWriteOnlyAccessUsageDescription", "NSRemindersUsageDescription",
-                             "NSRemindersFullAccessUsageDescription", "NSPhotoLibraryUsageDescription",
-                             "NSPhotoLibraryAddUsageDescription"]
+        case .contacts: ["NSContactsUsageDescription"]
+        case .calendars: ["NSCalendarsUsageDescription", "NSCalendarsFullAccessUsageDescription",
+                          "NSCalendarsWriteOnlyAccessUsageDescription"]
+        case .reminders: ["NSRemindersUsageDescription", "NSRemindersFullAccessUsageDescription"]
+        case .photos: ["NSPhotoLibraryUsageDescription", "NSPhotoLibraryAddUsageDescription"]
         }
     }
 
@@ -286,8 +324,9 @@ enum OtherAccess: CaseIterable, Identifiable {
         case .files, .appManagement, .otherAppsData, .systemFiles, .developerTools, .remoteDesktop: []
         case .bluetooth: ["com.apple.security.device.bluetooth"]
         case .speechRecognition: []
-        case .personalData: ["com.apple.security.personal-information.addressbook", "com.apple.security.personal-information.calendars",
-                             "com.apple.security.personal-information.photos-library"]
+        case .contacts: ["com.apple.security.personal-information.addressbook"]
+        case .calendars, .reminders: ["com.apple.security.personal-information.calendars"]
+        case .photos: ["com.apple.security.personal-information.photos-library"]
         }
     }
 
@@ -323,6 +362,9 @@ enum Client: Hashable {
     var bundleID: String? {
         if case .bundle(let id) = self { id } else { nil }
     }
+
+    /// One of Apple's own apps, by its bundle ID.
+    var isApple: Bool { bundleID?.hasPrefix("com.apple.") == true }
 
     /// Developers whose every app is an agent. A helper such as
     /// "com.deepseek.dsh.helper" belongs with them.
@@ -375,6 +417,8 @@ struct Entry: Equatable {
     /// When the entry last changed, which for an allowed entry is when access was
     /// granted. Only TCC records this.
     var since: Date? = nil
+    /// True only when every allowed record in this column is scoped.
+    var isLimited = false
     /// Code that ships with macOS, which macOS manages itself.
     var isAppleSystem = false
 }
@@ -409,6 +453,7 @@ struct Snapshot: Equatable {
         var merged = existing
         if entry.access == .allowed {
             merged.since = existing.access == .allowed ? [existing.since, entry.since].compactMap { $0 }.min() : entry.since
+            merged.isLimited = entry.isLimited && (existing.access != .allowed || existing.isLimited)
             merged.access = .allowed
         }
         merged.isAppleSystem = existing.isAppleSystem && entry.isAppleSystem

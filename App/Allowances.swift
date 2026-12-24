@@ -1,6 +1,6 @@
 import Foundation
 
-/// Access the person gave for a while, after an app asked: when each one ends, by
+/// Access the person gave for a while in the panel or a prompt, by
 /// bundle ID. The network filter keeps the times and takes the access back itself;
 /// this is the panel's copy, so a switch that's on for now doesn't look like one
 /// that's simply on.
@@ -11,6 +11,44 @@ struct Allowances: Equatable, Sendable {
     var internet: [String: Date] = [:]
 
     var isEmpty: Bool { localNetwork.isEmpty && internet.isEmpty }
+
+    /// Only the filter can enforce a network timer. In particular, lifting a
+    /// local block won't help if the system's own switch is off.
+    static func availableTimers(for client: Client, filterIsOn: Bool, localBlocked: Bool,
+                                localAccess: Access?, internetLimited: Bool) -> [Pane] {
+        guard filterIsOn, client.bundleID != nil else { return [] }
+        var result: [Pane] = []
+        if localBlocked && localAccess != .denied { result.append(.localNetwork) }
+        if internetLimited { result.append(.internet) }
+        return result
+    }
+
+    /// What switching Local Network on for these blocked apps does to each. An app with a
+    /// timer in its profile gets that long, but only once macOS's own switch is on: a
+    /// timer that ran out behind it would give the app nothing.
+    static func liftingLocalNetwork(_ blocked: [String], minutes: (String) -> Int?, access: (String) -> Access?)
+        -> (timed: [(id: String, minutes: Int)], ongoing: [String], needSettings: [String]) {
+        var timed: [(id: String, minutes: Int)] = []
+        var ongoing: [String] = []
+        var needSettings: [String] = []
+        for id in blocked {
+            guard let minutes = minutes(id) else { ongoing.append(id); continue }
+            if access(id) == .denied { needSettings.append(id) } else { timed.append((id, minutes)) }
+        }
+        return (timed, ongoing, needSettings)
+    }
+
+    /// How long to wait before asking a filter that didn't answer again: 5 seconds,
+    /// then twice as long each time, up to 5 minutes.
+    static func retryDelay(misses: Int) -> TimeInterval {
+        min(300, 5 * pow(2, Double(max(1, misses) - 1)))
+    }
+
+    /// A quit app may be absent from every macOS list while its timer runs.
+    /// The filter omits temporarily allowed apps from its effective blocklists.
+    func clients(blocked: Set<String>, limited: Set<String>) -> Set<Client> {
+        Set(blocked.union(limited).union(localNetwork.keys).union(internet.keys).map(Client.bundle))
+    }
 
     /// The first one to end, which is when the panel has to look again.
     var nextEnd: Date? { (Array(localNetwork.values) + Array(internet.values)).min() }
@@ -25,6 +63,19 @@ struct Allowances: Equatable, Sendable {
     /// the access it gave for a while is still on, so the panel goes on saying so.
     func replaced(by answer: Allowances?, at now: Date) -> Allowances {
         (answer ?? self).inForce(at: now)
+    }
+
+    func deadline(_ pane: Pane, id: String) -> Date? {
+        switch pane {
+        case .localNetwork: localNetwork[id]
+        case .internet: internet[id]
+        default: nil
+        }
+    }
+
+    /// A stale panel must never extend or promote an expired or replaced timer.
+    func matches(_ pane: Pane, id: String, end: Date, now: Date) -> Bool {
+        end > now && deadline(pane, id: id) == end
     }
 
     /// Whole minutes left, rounded up so the last minute reads "1" and never "0".
@@ -47,7 +98,7 @@ struct Allowances: Equatable, Sendable {
     /// this line, and the two read as a contradiction. It's here, apart from the
     /// model, so the tests can reach it.
     static func status(canReadTCC: Bool, exposed: [String], running: [String], onForNow: [String]) -> String {
-        guard canReadTCC else { return "Needs Full Disk Access to show status" }
+        guard canReadTCC else { return "Some macOS permissions are hidden" }
         if !exposed.isEmpty {
             return "\(exposed.formatted(.list(type: .and))) \(exposed.count == 1 ? "has" : "have") access"
         }

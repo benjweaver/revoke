@@ -37,6 +37,10 @@ left on, set **Menu bar lock opens** in Settings to **Only while a watched app i
 
 The **Watched** header row has a switch for each column too, to toggle that column across every watched app at once.
 
+Right-click an app to review app control, screen recording, input monitoring,
+disk access, or the Photos privacy list in System Settings. You can do this
+without resetting anything, even if the privacy columns show question marks.
+
 **Other** covers Automation (controlling other apps with Apple events, as AppleScript
 does: Terminal, Finder, Mail, System Events, UTM), the camera, the microphone, Files &
 Folders (Desktop, Documents, Downloads, and network and removable volumes), App
@@ -44,17 +48,18 @@ Management (changing or deleting other apps), and Contacts, Calendars, Reminders
 Photos. macOS 27 keeps these in each user's privacy database, which only Apple's own
 software can read, so Revoke can't show who has them. It can reset them: the app asks
 again the next time it needs one. The menu lists what each app can ask for, from its
-`Info.plist` and entitlements. Any app can ask for Files & Folders and App Management;
-on this Mac, Claude and ChatGPT can ask for all of these (ChatGPT's personal data is
-Calendars and Reminders, Claude's is Photos), and Claude Code for Automation and the
-microphone.
+`Info.plist` and entitlements. Contacts, Calendars, Reminders,
+and Photos have separate resets. Resetting Photos also resets permission to add
+photos. A reset lets the app ask again. To keep access off, decline that request
+or turn it off under [Photos in System Settings](https://support.apple.com/guide/mac-help/mchl244f2895/mac).
 
-Switching Running on opens the app. Switching anything else on opens the right pane of
-System Settings, because only you can grant access. Switching Local Network back on
-lifts Revoke's block.
+Switching Running on opens the app. The four macOS privacy switches open System
+Settings when switched on. The network filter can lift its own blocks directly,
+and switching Links on returns the links to the app.
 
-**Revoke All Watched** switches off every column but Running for every watched app, and
-resets everything under Other.
+**Revoke All Watched** takes back access for every watched app and resets
+everything under Other. It ends timed Internet access. Each app’s **Limit
+Internet** setting decides whether to restrict ongoing Internet access too.
 Apps keep running, but have to ask again for what they need. **Stop All Apps**, beside
 it and in the menu you get by right-clicking the menu bar icon, stops every watched
 app, and leaves the other switches as they are. To stop one app, switch its Running off,
@@ -70,8 +75,8 @@ deleted or replaced.
 
 It can also revoke automatically, if you turn these on in Settings:
 
-- **when a watched app quits.** Every watched app from the same developer is revoked
-  once none of them are open, so quitting ChatGPT also covers Codex Computer Use.
+- **when a watched app quits.** Revoke waits for the last open watched
+  app from the developer to quit, then checks each app’s quit setting separately.
 - **after a time limit**, from 15 minutes to 4 hours after access was switched on.
 - **when the Mac sleeps or the screen locks.**
 
@@ -88,6 +93,37 @@ Codex CLI), and Codex Computer Use, a background app of its own that macOS also 
 ChatGPT Computer Use. DeepSeek Harness opens from `dsh://` links; older builds used
 the bundle ID `com.deepseek.harness`.
 
+## Using Skydive with less access
+
+Revoke lists Skydive separately when macOS registers it inside ChatGPT.
+[OpenAI’s setup guide](https://help.openai.com/en/articles/20001745-using-skydive-on-your-mac)
+describes Screen Recording for seeing the screen and app control for clicking and
+typing. You can type requests without granting microphone access.
+
+- On **macOS 27.3 and later**, right-click Skydive and choose **Review System &
+  App Protection Override**. Try **Choose Apps** with just the app you need,
+  then **Ask First** for that app. Leave **Control Your Entire Mac and All Apps**
+  off. For file work, try **Choose Folders** for the project alone. These
+  [new controls](https://developer.apple.com/news/?id=oqng0zjk) leave earlier
+  grants in place until you change them. Some tasks may require broader access.
+- On **27.2.1**, **Device Control and Data Access** is a broader grant. For
+  a task that only needs guidance, try screen access alone. Revoke can take
+  control back afterward. It cannot restrict control to one target on this version.
+- Leave Photos, Full Disk Access, and unrelated permissions off. If macOS asks to
+  share a password, choose **Deny** unless you intend to share that item.
+  [Keychain permissions](https://support.apple.com/guide/mac-help/kychn002/mac)
+  are separate. Revoke cannot block individual items or prevent an app from
+  using credentials it already has.
+
+Close sensitive windows first. Screen Recording can still show a photo or password
+on screen, and broad control can expose data through other apps. For sensitive
+work, use a separate Mac account with only the files you want available.
+
+When the system list reports a limited grant, the switch sits in the middle.
+Review individual targets in System Settings. Revoking Device Control on 27.3
+also requests a reset of per-app control. Resetting **Files & Folders** includes
+private folders. Turning off **Full Disk** alone leaves those folder choices alone.
+
 ## Install
 
 On macOS:
@@ -99,7 +135,9 @@ brew install --cask benjweaver/revoke/revoke
 Or download `Revoke-<version>.zip` from Releases and move Revoke to Applications,
 the only place macOS runs its network filter from. Releases are signed with a
 Developer ID and notarized by Apple, so macOS opens them without a warning. Open
-Revoke, give it Full Disk Access, and install the network filter from its settings.
+Revoke and install the network filter from its settings if you want network
+controls. Full Disk Access is optional. It lets Revoke show four macOS privacy
+columns. Link prompts, network controls, and resets work without it.
 
 To uninstall, first choose **Give All Links Back** and **Remove Network Filter** in
 Revoke's settings, so every app opens its own links again and the filter goes too,
@@ -231,6 +269,47 @@ it asks for can carry a little data out to whoever runs that domain.
 While any app is limited, the filter looks at every new connection on the Mac to see
 whose it is, and lets everything from other apps straight through.
 
+## Permission profiles
+
+Right-click an app in the panel and choose **Permission Profile…**, or go to
+**Settings → Watched apps** and choose **Profile…** or **Custom…**. Revoke
+saves choices locally by bundle ID. Skydive and ChatGPT can have different
+profiles. **Use Defaults** followed by **Save** resets only the selected app.
+
+- **Local Network** and **Internet** control how long the filter lifts a block
+  when you switch access on, including from the Watched header. Each starts
+  at **Keep On**. Choose a timer to restore the restriction automatically.
+  This also shortens longer timed requests. You can still pick a different
+  duration in the panel or explicitly choose **Keep On**.
+- **Limit Internet** determines whether revoking access also restricts ongoing
+  Internet access to the provider and the extra hosts in Settings.
+- **Automatic revocation** can follow the global settings or use a different
+  time limit, quit rule, and sleep or lock rule. These apply only to watched
+  apps while Revoke is running. **Revoke All Watched** still includes apps
+  that opt out of automatic revocation.
+
+A newly selected automatic limit counts from Save for existing grants.
+Later grants count from the grant date. For access without a grant date,
+Revoke counts from when it saw the app running, no earlier than when you
+enabled the limit. Saving a profile leaves existing filter timers alone.
+Automatic revocation can still end access sooner. Profiles never grant
+macOS permissions or automatically lift restrictions when an app starts.
+
+## Starting a network timer
+
+Choose **Allow Temporarily** at the top of the panel or right-click an app.
+Select the app and either Local Network or Internet, then choose 1, 5, 10, 15, or 30
+minutes, or 1, 2, or 4 hours. You can do this before the app asks. The menu
+appears when Revoke’s filter has a restriction it can lift. If macOS also
+blocks Local Network, review that switch in System Settings first.
+
+Under **On for now**, **Change Time** sets a new duration starting now. For
+example, choosing 5 minutes with 30 minutes left shortens the timer to 5
+minutes. **Keep On** removes the timer and **End Now** ends access early.
+Changing a timer leaves the other apps and network permissions alone.
+When time runs out, the filter restores the original restriction, even if
+Revoke is closed. Automatic revocation can end access sooner.
+
 ## Asking for access
 
 An agent that finds something blocked can ask you for it instead of working around the
@@ -246,7 +325,7 @@ the time Revoke looks for who ran it, and a request Revoke can't trace is ignore
 it names an app.
 
 Revoke shows which app is asking, for what, for how long, and the reason in the app's
-own words. No is the default, and nothing changes unless you say yes.
+own words. **No** is the default. Return and Escape both decline.
 
 - `access` is `local-network`, `internet`, `device-control`, `screen-recording`,
   `input-monitoring`, or `full-disk-access`. Links and Running can't be asked for.
@@ -255,23 +334,25 @@ own words. No is the default, and nothing changes unless you say yes.
 - `app` is a bundle ID, used only when Revoke can't tell which process opened the link.
   The question then says the app is only what the request claims.
 
-For Local Network, yes lets the app through for that long, and then the filter blocks
-it again by itself, even if Revoke has quit by then. `internet` works the same way for
-an app limited to its model: the whole internet for that long, then the limit again. For the rest, only System Settings
-can grant access, so yes opens the right pane for you to switch it on.
+For Local Network or Internet, **Allow for** lifts the restriction for the
+time shown. If several restrictions have to be lifted, Revoke offers the
+shortest of the request and the affected apps’ timers for that permission.
+The filter restores the restriction even if Revoke quits. **Keep On** lifts
+the restriction without a timer for the apps listed in the question. Only you
+can choose that option. A link cannot request it. When Revoke can only go by
+the app named in the link, **Yes** is timed and **Keep On** is unavailable.
 
-Switching one of those on in the panel does the same, and either way a small window
-appears by System Settings with the steps. Revoking took the app off the list, so it
-has to be added again: click + under the list, press ⇧⌘G, paste the app's location,
-which the window copies for you, and open it. macOS asks for your password or Touch ID.
+While a timer runs, the switch shows the time left. A command may need both its
+app and a helper. Each has a separate timer in the panel. Automatic revocation
+settings still apply, as does the Mac’s own Local Network switch.
 
-While access is on for now, the panel says so: the switch shows a clock and the time
-left in place of its knob, the app's row says when it ends, and a strip at the top
-lists everything that's on for now. **End Now** there, or switching the switch off,
-takes it back without waiting.
+For macOS privacy requests, **Open Settings** takes you to the right pane.
+The minutes in a request do not set a timer for these permissions. Revoke’s
+helper shows how to choose a narrower grant where available or copy the app’s
+location if you need to add it.
 
 Revoke works out who's asking from the process that opened the link and the apps it
-runs inside, not from the link, so one app can't ask in another's name. After a no,
+runs inside. It labels requests that rely on a claimed app name. After a no,
 the same request from the same app is ignored for a minute.
 
 ## Links

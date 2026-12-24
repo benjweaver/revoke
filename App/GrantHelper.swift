@@ -44,13 +44,16 @@ final class GrantHelper {
     func show(for client: Client, pane: Pane, isGranted: @escaping @MainActor () -> Bool) {
         close()
         guard Self.applies(to: pane), let app = Self.location(of: client) else { return }
+        // An existing grant can be narrowed from the row's Review menu.
+        // Leave the instructions visible while the person edits that grant.
+        let alreadyGranted = isGranted()
         let name = AppInfo.name(client)
-        let view = GrantHelperView(name: name, icon: AppInfo.icon(client), app: app, access: pane.title,
+        let view = GrantHelperView(name: name, icon: AppInfo.icon(client), app: app, pane: pane,
                                    done: { [weak self] in self?.close() })
         let hosting = NSHostingController(rootView: view)
         let panel = NSPanel(contentViewController: hosting)
         panel.styleMask = [.titled, .closable, .utilityWindow, .nonactivatingPanel]
-        panel.title = "Add \(name) to \(pane.title)"
+        panel.title = "Review \(name) in \(pane.title)"
         panel.level = .floating
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
@@ -66,15 +69,16 @@ final class GrantHelper {
         panel.orderFrontRegardless()
         // The helper never takes the keyboard from System Settings, so VoiceOver
         // wouldn't come across it. This says what to do there.
-        Announcement.post("To give \(name) \(pane.title) back, press the Add button under the list in System Settings, then Shift Command G, and paste \(name)'s location. Revoke's helper window has a button that copies it.",
-                          isUrgent: true)
+        let instruction = pane.scopedGuidance
+            ?? "Use the Add button, then press Shift Command G and paste the app’s location. Revoke can copy it for you."
+        Announcement.post("Find \(name) in \(pane.title). \(instruction)", isUrgent: true)
 
         let timer = Timer(timeInterval: 0.4, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 // Closed with its own close button: nothing is left to keep in place.
                 guard self.panel?.isVisible == true else { return self.close() }
-                if isGranted() { return self.close() }
+                if !alreadyGranted && isGranted() { return self.close() }
                 self.place()
             }
         }
@@ -131,7 +135,7 @@ private struct GrantHelperView: View {
     let name: String
     let icon: NSImage
     let app: URL
-    let access: String
+    let pane: Pane
     let done: () -> Void
     @State private var copied = false
 
@@ -142,18 +146,28 @@ private struct GrantHelperView: View {
                 .frame(width: 48, height: 48)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 8) {
-                Text("Add \(name) back in System Settings")
+                Text("Review \(name) in System Settings")
                     .font(.headline)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
-                Text("Revoke took \(name) off the \(access) list, so there's no switch to flip.")
-                    .font(.callout)
-                    .fixedSize(horizontal: false, vertical: true)
-                VStack(alignment: .leading, spacing: 6) {
-                    step(1, "Click + under the list. macOS asks for your password or Touch ID.")
-                    step(2, "Press \u{21E7}\u{2318}G, paste the location below with \u{2318}V, and press Return.",
-                         spoken: "Press Shift Command G, paste the location below with Command V, and press Return.")
-                    step(3, "Click Open. \(name) joins the list, switched on.")
+                if let guidance = pane.scopedGuidance {
+                    Text("In \(pane.title), select \(name) or use + to add it.")
+                        .font(.callout).fixedSize(horizontal: false, vertical: true)
+                    Text(guidance)
+                        .font(.callout.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text("Find \(name) in \(pane.title). If it’s missing, add it using these steps.")
+                        .font(.callout).fixedSize(horizontal: false, vertical: true)
+                    VStack(alignment: .leading, spacing: 6) {
+                        step(1, "Click + under the list. macOS may ask for your password or Touch ID.")
+                        step(2, "Press \u{21E7}\u{2318}G, paste the location below with \u{2318}V, and press Return.",
+                             spoken: "Press Shift Command G, paste the location below with Command V, and press Return.")
+                        step(3, "Click Open and review the access macOS offers.")
+                    }
+                }
+                if pane == .deviceControl || pane == .screenRecording {
+                    Text("Screen Recording can show private windows. App control can reveal data through other apps, even with Photos access off. Close sensitive windows first.")
+                        .font(.caption).fixedSize(horizontal: false, vertical: true)
                 }
                 HStack(spacing: 8) {
                     Text(app.path)
@@ -175,10 +189,6 @@ private struct GrantHelperView: View {
                     .keyboardShortcut(.defaultAction)
                     .help("Copies where \(name) is, to paste after pressing \u{21E7}\u{2318}G in the window the + button opens.")
                 }
-                Text("If \(name) is still in the list, switch it on there instead.")
-                    .font(.caption)
-                    .foregroundStyle(Color.panelSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([app]) }
                         .help("Shows \(name) in Finder, if you'd rather find it by browsing.")
