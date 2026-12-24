@@ -7,6 +7,15 @@ from its section below.
 
 ## [Unreleased]
 
+## [1.8.1] - 2026-12-24
+
+### Fixed
+
+- Switching Links off could say "macOS kept another app" for a file type it had in
+  fact taken, when macOS confirmed the change late. Revoke then didn't know which app
+  the file type belonged to, so it couldn't open those files or give them back. It now
+  waits for macOS, saves the app first, and repairs links left that way when it starts.
+
 ## [1.8.0] - 2026-12-24
 
 ### Added
@@ -380,6 +389,7 @@ from its section below.
   deleted or replaced.
 - Apps from Anthropic and OpenAI are watched by default.
 
+[1.8.1]: https://github.com/benjweaver/revoke/releases/tag/v1.8.1
 [1.8.0]: https://github.com/benjweaver/revoke/releases/tag/v1.8.0
 [1.7.1]: https://github.com/benjweaver/revoke/releases/tag/v1.7.1
 [1.7.0]: https://github.com/benjweaver/revoke/releases/tag/v1.7.0
