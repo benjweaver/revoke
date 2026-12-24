@@ -7,6 +7,8 @@ from its section below.
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-24
+
 ### Added
 
 - Set separate Local Network and Internet timers, automatic revocation rules,
@@ -378,6 +380,7 @@ from its section below.
   deleted or replaced.
 - Apps from Anthropic and OpenAI are watched by default.
 
+[1.8.0]: https://github.com/benjweaver/revoke/releases/tag/v1.8.0
 [1.7.1]: https://github.com/benjweaver/revoke/releases/tag/v1.7.1
 [1.7.0]: https://github.com/benjweaver/revoke/releases/tag/v1.7.0
 [1.6.3]: https://github.com/benjweaver/revoke/releases/tag/v1.6.3
