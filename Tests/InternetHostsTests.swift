@@ -41,6 +41,7 @@ struct InternetHostsTests {
                            "persistent.oaistatic.com", "web-sandbox.oaiusercontent.com"],
             "com.todesktop.230313mzl4w4u92": ["api2.cursor.sh", "api3.cursor.sh", "cursor.com", "downloads.cursor.com",
                                               "marketplace.cursorapi.com"],
+            "co.anysphere.cursor": ["api2.cursor.sh", "cursor.com", "marketplace.cursorapi.com"],
             "com.deepseek": ["api.deepseek.com", "chat.deepseek.com"],
         ]
         #expect(Set(needed.keys) == Set(InternetHosts.builtIn.keys))
@@ -54,6 +55,11 @@ struct InternetHostsTests {
         // One developer's hosts aren't another's.
         #expect(!InternetHosts.matches("api.openai.com", InternetHosts.builtIn["com.anthropic"] ?? []))
         #expect(!InternetHosts.matches("api.anthropic.com", InternetHosts.builtIn["com.openai"] ?? []))
+        // Standalone CLIs inherit built-in hosts when mapped to a provider vendor.
+        #expect(AgentCLI.byID["cli:codex"]?.internetVendor == "com.openai")
+        #expect(AgentCLI.byID["cli:cursor-agent"]?.internetVendor == "com.todesktop.230313mzl4w4u92")
+        #expect(InternetHosts.builtIn[AgentCLI.byID["cli:codex"]?.internetVendor ?? ""]?.contains("openai.com") == true)
+        #expect(InternetHosts.builtIn[AgentCLI.byID["cli:cursor-agent"]?.internetVendor ?? ""]?.contains("cursor.sh") == true)
     }
 
     @Test func readsTheServerNameFromATLSHello() {

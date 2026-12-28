@@ -53,7 +53,7 @@ struct SettingsView: View {
             }
 
             Section {
-                Text("Web pages, emails, and documents can open an agent with a link (claude://, codex://, claude-cli://, cursor://, antigravity://, dsh://) or a file (.skill), carrying instructions for it, even while it's quit. Switch an app's Links off in the panel and macOS opens Revoke instead, which shows you the link and opens the app only if you say yes.")
+                Text("Web pages, emails, and documents can open an agent with a link (claude://, codex://, claude-cli://, cursor://, antigravity://, dsh://, t3code://) or a file (.skill), carrying instructions for it, even while it's quit. Switch an app's Links off in the panel and macOS opens Revoke instead, which shows you the link and opens the app only if you say yes.")
                     .fixedSize(horizontal: false, vertical: true)
                 Button("Give All Links Back") { model.giveAllLinksBack() }
                     .disabled(settings.linksBlocked.isEmpty && settings.linkOwners.isEmpty)
@@ -110,7 +110,7 @@ struct SettingsView: View {
                         .tip(settings.isWatched(client)
                               ? "Watched: Revoke All Watched and the automatic options cover \(AppInfo.name(client)) (\(client.key))."
                               : "Not watched: Revoke lists \(AppInfo.name(client)) (\(client.key)) but leaves its access alone.")
-                        if let id = client.bundleID {
+                        if let id = client.filterKey {
                             let custom = settings.profile(for: id) != PermissionProfile()
                             Button(custom ? "Custom…" : "Profile…") { model.profileTarget = ProfileTarget(id: id) }
                                 .accessibilityLabel("Permission profile for \(AppInfo.name(client))")
@@ -210,7 +210,7 @@ struct SettingsView: View {
         "macOS doesn't tell other apps whether an app's window was closed, minimized, or moved to another Space, so Revoke can't stop an app when its last window closes, as Revoke for Windows does. It acts when the app quits.",
         "Stopping an app reaches what it started while they're still its children. A process it left behind, which macOS hands to launchd, can't be traced back to it.",
         "Links only cover what goes through macOS's link and file handling. A process already running as you can start an app directly.",
-        "Command-line tools listed by path, rather than by bundle ID, can only be changed in System Settings.",
+        "Privacy permissions for command-line tools without a bundle ID can only be changed in System Settings. Revoke still watches, stops, and filters known coding-agent CLIs.",
     ]
 
     @ViewBuilder

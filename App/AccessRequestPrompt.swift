@@ -49,7 +49,7 @@ final class AccessRequestPrompt {
         // Looked up now: a command like `open` is gone moments after it sends the link.
         var apps = sender.map(Self.apps(behind:)) ?? []
         var isClaimed = false
-        if apps.isEmpty, let claimed = request.claimedApp, AppInfo.isInstalled(.bundle(claimed)) {
+        if apps.isEmpty, let claimed = request.claimedApp, AppInfo.isInstalled(Client(key: claimed)) {
             apps = [claimed]
             isClaimed = true
         }
@@ -75,12 +75,13 @@ final class AccessRequestPrompt {
     private func ask(_ request: AccessRequest, apps: [String], isClaimed: Bool, answer: @escaping (Answer) -> Void) {
         let what = request.what
         // A command's own app is the one the person knows: Claude, not the shell inside it.
-        guard let app = apps.first(where: { settings.isWatched(.bundle($0)) }) ?? apps.first else {
+        guard let app = apps.first(where: { settings.isWatched(Client(key: $0)) }) ?? apps.first else {
             log.notice("Ignored a request for \(what.title, privacy: .public) from an unknown process")
             model.note("Something asked for \(what.title), but Revoke couldn't tell which app it was")
             return answer(.ignored)
         }
-        let name = AppInfo.name(.bundle(app))
+        let client = Client(key: app)
+        let name = AppInfo.name(client)
         let key = "\(app) \(what)"
         if let last = declined[key], Date().timeIntervalSince(last) < Self.quietAfterNo {
             log.notice("Ignored \(name, privacy: .public) asking for \(what.title, privacy: .public) again so soon")
@@ -107,7 +108,7 @@ final class AccessRequestPrompt {
             held = []
             // A limited grant may cover a different target. Let the person
             // review it without resetting any existing choices.
-            if let entry = model.snapshot.entries[.bundle(app)]?[pane], entry.access == .allowed, !entry.isLimited {
+            if let entry = model.snapshot.entries[client]?[pane], entry.access == .allowed, !entry.isLimited {
                 model.note("\(name) asked for \(pane.title), which it already has")
                 return answer(.ignored)
             }
@@ -118,14 +119,12 @@ final class AccessRequestPrompt {
         let duration = Settings.describe(minutes: minutes)
         let alert = NSAlert()
         alert.alertStyle = .warning
-        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: app) {
-            alert.icon = NSWorkspace.shared.icon(forFile: url.path)
-        }
+        alert.icon = AppInfo.icon(client)
         var warning: String
         let who = isClaimed ? "Something, saying it's \(name)," : name
         if let pane = request.networkPane {
             alert.messageText = "\(who) is asking for \(what.title) for \(Settings.describe(minutes: request.minutes))."
-            let targets = held.map { "\(AppInfo.name(.bundle($0))) (\($0))" }.formatted(.list(type: .and))
+            let targets = held.map { "\(AppInfo.name(Client(key: $0))) (\($0))" }.formatted(.list(type: .and))
             let after = pane == .internet ? "restores the internet limit" : "blocks local connections again"
             warning = "This applies to \(targets). With a timer, Revoke \(after) after \(duration)."
             if minutes < request.minutes {
@@ -167,7 +166,7 @@ final class AccessRequestPrompt {
                 answer(success ? .yes : .ignored)
             }
         } else if let pane = request.pane, pane.settingsURL != nil {
-            model.openSettings(toGrant: pane, for: .bundle(app))
+            model.openSettings(toGrant: pane, for: client)
             model.note("Opened System Settings for you to review \(pane.title) for \(name)")
             answer(.yes)
         } else {
@@ -220,9 +219,9 @@ final class AccessRequestPrompt {
 
     // MARK: - Who's asking
 
-    /// The apps a process runs inside, by bundle ID, nearest first: its own bundle, any
-    /// app that bundle sits in, then the same for each parent. A command an agent runs
-    /// gives the agent's engine and the app around it.
+    /// The apps and known CLIs a process runs inside, nearest first: its own bundle or
+    /// CLI identity, any app that bundle sits in, then the same for each parent. A
+    /// command an agent runs gives the agent's engine and the app around it.
     static func apps(behind pid: pid_t) -> [String] {
         guard pid > 0, pid != getpid() else { return [] }
         let me = Bundle.main.bundleIdentifier
@@ -230,8 +229,15 @@ final class AccessRequestPrompt {
         var current: pid_t? = pid
         for _ in 0...maxAncestors {
             guard let process = current, process > 1 else { break }
-            if let path = Processes.path(of: process) {
+            let path = Processes.path(of: process)
+            if let path {
                 for id in bundleIDs(containing: path) where id != me && !apps.contains(id) { apps.append(id) }
+            }
+            let signing = Processes.signingInfo(of: process)
+            let args = path.map(AgentCLI.isInterpreter(executablePath:)) == true ? Processes.arguments(of: process) : []
+            for id in AgentCLI.matchIDs(signingID: signing.identifier, teamID: signing.teamID, path: path, arguments: args).sorted()
+            where id != me && !apps.contains(id) {
+                apps.append(id)
             }
             current = Processes.parent(of: process)
         }

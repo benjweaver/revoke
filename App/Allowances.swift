@@ -16,7 +16,7 @@ struct Allowances: Equatable, Sendable {
     /// local block won't help if the system's own switch is off.
     static func availableTimers(for client: Client, filterIsOn: Bool, localBlocked: Bool,
                                 localAccess: Access?, internetLimited: Bool) -> [Pane] {
-        guard filterIsOn, client.bundleID != nil else { return [] }
+        guard filterIsOn, client.filterKey != nil else { return [] }
         var result: [Pane] = []
         if localBlocked && localAccess != .denied { result.append(.localNetwork) }
         if internetLimited { result.append(.internet) }
@@ -47,7 +47,7 @@ struct Allowances: Equatable, Sendable {
     /// A quit app may be absent from every macOS list while its timer runs.
     /// The filter omits temporarily allowed apps from its effective blocklists.
     func clients(blocked: Set<String>, limited: Set<String>) -> Set<Client> {
-        Set(blocked.union(limited).union(localNetwork.keys).union(internet.keys).map(Client.bundle))
+        Set(blocked.union(limited).union(localNetwork.keys).union(internet.keys).map(Client.init(key:)))
     }
 
     /// The first one to end, which is when the panel has to look again.

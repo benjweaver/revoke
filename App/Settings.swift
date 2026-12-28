@@ -123,7 +123,7 @@ final class Settings: ObservableObject {
     }
 
     var profiledClients: [Client] {
-        profiles.compactMap { $0.value.choices == PermissionProfile() ? nil : .bundle($0.key) }
+        profiles.compactMap { $0.value.choices == PermissionProfile() ? nil : Client(key: $0.key) }
     }
 
     func profile(for id: String) -> PermissionProfile {
@@ -152,7 +152,7 @@ final class Settings: ObservableObject {
     }
 
     func timeLimit(for client: Client) -> AccessLimit? {
-        guard let id = client.bundleID, isWatched(client) else { return nil }
+        guard let id = client.filterKey, isWatched(client) else { return nil }
         let saved = profiles[id]
         let start = saved?.limitStart ?? .distantPast
         if let minutes = saved?.choices.limitMinutes {
@@ -163,7 +163,7 @@ final class Settings: ObservableObject {
     }
 
     func shouldRevoke(_ client: Client, on trigger: RevocationTrigger) -> Bool {
-        guard let id = client.bundleID, isWatched(client) else { return false }
+        guard let id = client.filterKey, isWatched(client) else { return false }
         switch trigger {
         case .manual: return true
         case .quit(let vendor):

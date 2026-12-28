@@ -86,7 +86,7 @@ struct AccessRequest: Equatable {
         minutes = value("minutes").flatMap(Int.init).map { min(max($0, 1), Self.maxMinutes) } ?? Self.defaultMinutes
         let reason = value("reason") ?? ""
         self.reason = reason.isEmpty ? nil : String(String.UnicodeScalarView(reason.unicodeScalars.prefix(Self.reasonLimit)))
-        claimedApp = value("app").flatMap { Self.isBundleID($0) ? $0 : nil }
+        claimedApp = value("app").flatMap { Self.isBundleID($0) || AgentCLI.byID[$0] != nil ? $0 : nil }
     }
 
     /// Letters, digits, dots, hyphens, and underscores, as bundle IDs are.

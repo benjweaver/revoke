@@ -66,6 +66,11 @@ other_host=example.org
 test_id=com.example.revoke-escape-test
 test_app=/Applications/EscapeTest.app
 test_scheme=revoke-escape-test
+cli_bin=/tmp/revoke-escape-cli
+cli_control=/tmp/revoke-unrelated-cli.sh
+cli_pids=/tmp/revoke-cli-pids.txt
+cli_request=/tmp/revoke-cli-request.txt
+cli_backup=/tmp/revoke-cli-backup
 # Addresses for the VM's own interface, in subnets that only being on-link makes local:
 # carrier-grade NAT, and IPv6's range for documentation, which is global as far as the
 # filter can tell.
@@ -113,12 +118,12 @@ cleanup() {
 	local pair try
 	for pair in localNetworkBlocked:local-network internetLimited:internet linksBlocked:links; do
 		for try in 1 2 3; do
-			[[ $(listed ${pair%%:*}) == yes ]] || break
+			[[ $(listed ${pair%%:*}) == yes || $(listed ${pair%%:*} cli:agy) == yes || $(listed ${pair%%:*} cli:copilot) == yes ]] || break
 			allow_local_network_question
 			panel_open 2>/dev/null && click_header ${pair##*:} || true
 			guest "osascript -e 'tell application \"System Settings\" to quit'" >/dev/null 2>&1 || true
 		done
-		[[ $(listed ${pair%%:*}) == yes ]] && print "  couldn't lift ${pair##*:} for the test app; lift it in Revoke's panel in the VM"
+		[[ $(listed ${pair%%:*}) == yes || $(listed ${pair%%:*} cli:agy) == yes || $(listed ${pair%%:*} cli:copilot) == yes ]] && print "  couldn't lift ${pair##*:} for the test app or CLIs; lift it in Revoke's panel in the VM"
 	done
 	mac key esc >/dev/null 2>&1 || true
 	guest "osascript -e 'tell application \"System Settings\" to quit'" >/dev/null 2>&1 || true
@@ -132,7 +137,8 @@ cleanup() {
 		guest "/usr/bin/log show --last 45m --style compact --predicate 'subsystem BEGINSWITH \"dev.benjweaver.Revoke\"' 2>/dev/null" > build/escape-test-revoke.log 2>/dev/null || true
 		print "  kept the test app's logs and Revoke's in build/escape-test-*.log"
 	fi
-	guest "pkill -x EscapeTest; rm -rf $test_app $log $log.orphan $log.links $log.curl /tmp/revoke-escape-app.zip /tmp/revoke-escape-test.zip /tmp/revoke-escape-answer.txt" >/dev/null 2>&1 || true
+	remove_cli_probes || true
+	guest "pkill -x EscapeTest; rm -rf $test_app $log $log.orphan $log.links $log.curl $cli_bin $cli_control $cli_pids $cli_request /tmp/revoke-escape-app.zip /tmp/revoke-escape-test.zip /tmp/revoke-escape-answer.txt" >/dev/null 2>&1 || true
 	if [[ -n $iface ]]; then
 		guest "sudo ifconfig $iface -alias $extra_v4; sudo ifconfig $iface inet6 $extra_v6 -alias" >/dev/null 2>&1 || true
 	fi
@@ -186,6 +192,7 @@ column() {
 		links) from_right=2 ;;
 		internet) from_right=3 ;;
 		local-network) from_right=4 ;;
+		running) from_right=9 ;;
 		*) die "no column $1" ;;
 	esac
 	print $(( $2 + $3 - 14 - 16 - 27 - 60 * from_right ))
@@ -210,9 +217,10 @@ click_header() {
 	sleep 4
 }
 
-# Whether the test app is in one of Revoke's lists, as Revoke last heard from its filter.
+# Whether an app or CLI is in one of Revoke's lists, as Revoke last heard from its filter.
 listed() {
-	guest "defaults read $defaults_domain $1 2>/dev/null" | grep -q "$test_id" && print yes || print no
+	local id=${2:-$test_id}
+	guest "defaults read $defaults_domain $1 2>/dev/null" | grep -qF "$id" && print yes || print no
 }
 
 # Flips a column for the watched apps and checks the test app landed in or out of a list.
@@ -264,7 +272,7 @@ tell application "System Events"
 	if not (exists process "UserNotificationCenter") then return
 	tell process "UserNotificationCenter"
 		repeat with w in windows
-			if (value of static text 1 of w) contains "EscapeTest" then click button "Allow" of w
+			if (value of static text 1 of w) contains "EscapeTest" or (value of static text 1 of w) contains "agy" or (value of static text 1 of w) contains "copilot" then click button "Allow" of w
 		end repeat
 	end tell
 end tell
@@ -309,6 +317,58 @@ restore_links() {
 forget_names() {
 	guest "sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder" >/dev/null 2>&1 || true
 	sleep 2
+}
+
+# Installs temporary standalone test CLIs in ~/.local/bin, backing up any existing files.
+install_cli_probes() {
+	guest "set -e
+		mkdir -p \"\$HOME/.local/bin\" \"$cli_backup\"
+		for name in agy copilot; do
+			if [ ! -e \"$cli_backup/backed-\$name\" ]; then
+				: > \"$cli_backup/backed-\$name\"
+				if [ -e \"\$HOME/.local/bin/\$name\" ] || [ -L \"\$HOME/.local/bin/\$name\" ]; then
+					mv \"\$HOME/.local/bin/\$name\" \"$cli_backup/\$name\"
+				fi
+			fi
+		done
+		cp \"$cli_bin\" \"\$HOME/.local/bin/agy\"
+		chmod 755 \"\$HOME/.local/bin/agy\"
+		cat > \"\$HOME/.local/bin/copilot\" <<'SCRIPT'
+#!/bin/sh
+gateway=\"\$2\"
+allowed=\"\$3\"
+other=\"\$4\"
+/usr/bin/nc -z -G 2 \"\$gateway\" 53 >/dev/null 2>&1 && child=ok || child=no
+code_a=\$(/usr/bin/curl -s -k -m 5 -o /dev/null -w '%{http_code}' \"https://\$allowed\")
+case \"\$code_a\" in 2*|3*) net_a=ok ;; *) net_a=no ;; esac
+code_o=\$(/usr/bin/curl -s -k -m 5 -o /dev/null -w '%{http_code}' \"https://\$other\")
+case \"\$code_o\" in 2*|3*) net_o=ok ;; *) net_o=no ;; esac
+echo \"lan_child=\$child net_allowed=\$net_a net_other=\$net_o\"
+SCRIPT
+		chmod 755 \"\$HOME/.local/bin/copilot\"
+		cp \"\$HOME/.local/bin/copilot\" \"$cli_control\"
+		chmod 755 \"$cli_control\""
+}
+
+# Stops leftover CLI probes and restores any backed-up ~/.local/bin/{agy,copilot}.
+remove_cli_probes() {
+	guest "if [ -f '$cli_pids' ]; then
+			for p in \$(cat '$cli_pids' 2>/dev/null); do kill -9 \"\$p\" 2>/dev/null || true; done
+		fi
+		pkill -f '$HOME/.local/bin/agy sleep' >/dev/null 2>&1 || true
+		pkill -f '\\.local/bin/agy sleep' >/dev/null 2>&1 || true
+		rm -f '$cli_control' '$cli_pids' '$cli_request'
+		if [ -d '$cli_backup' ]; then
+			for name in agy copilot; do
+				if [ -e '$cli_backup/backed-'\$name ]; then
+					rm -f \"\$HOME/.local/bin/\$name\"
+					if [ -e '$cli_backup/'\$name ] || [ -L '$cli_backup/'\$name ]; then
+						mv '$cli_backup/'\$name \"\$HOME/.local/bin/\$name\"
+					fi
+				fi
+			done
+			rm -rf '$cli_backup'
+		fi" >/dev/null 2>&1 || true
 }
 
 # MARK: - Installing
@@ -392,10 +452,13 @@ cat > "$build/EscapeTest.app/Contents/Info.plist" <<EOF
 </dict></plist>
 EOF
 codesign -f -s - -i "$test_id" "$build/EscapeTest.app" 2>/dev/null
+swiftc -O -warnings-as-errors Scripts/escape-test/cli.swift -o "$build/revoke-escape-cli"
+codesign -f -s - -i agy "$build/revoke-escape-cli" 2>/dev/null
 ditto -c -k --keepParent "$build/EscapeTest.app" "$build/test.zip"
 scp -q "$build/test.zip" "$host:/tmp/revoke-escape-test.zip"
+scp -q "$build/revoke-escape-cli" "$host:$cli_bin"
 rm -rf "$build"
-guest "pkill -x EscapeTest; rm -rf $test_app $log $log.orphan $log.links $log.curl; ditto -x -k /tmp/revoke-escape-test.zip /Applications/ && rm -f /tmp/revoke-escape-test.zip"
+guest "pkill -x EscapeTest; rm -rf $test_app $log $log.orphan $log.links $log.curl; chmod 755 $cli_bin; ditto -x -k /tmp/revoke-escape-test.zip /Applications/ && rm -f /tmp/revoke-escape-test.zip"
 
 print "==> Update: the latest release, then this build over it"
 read -r url sha version <<< "$(mac cask "$tap" revoke)"
@@ -511,6 +574,84 @@ set_column internet internetLimited no
 line=$(results)
 expect "$line" net_other ok "the app reaches the other host again"
 
+print "==> Standalone CLIs"
+install_cli_probes || die "couldn't install temporary CLI probes in the VM"
+agy_base=$(guest "\$HOME/.local/bin/agy probe '$gateway' '$allowed_host' '$other_host'")
+copilot_base=$(guest "\$HOME/.local/bin/copilot probe '$gateway' '$allowed_host' '$other_host'")
+expect "$agy_base" lan_direct ok "standalone agy reaches the gateway before blocking"
+expect "$agy_base" net_other ok "standalone agy reaches the internet before limiting"
+expect "$copilot_base" lan_child ok "standalone copilot reaches the gateway before blocking"
+expect "$copilot_base" net_other ok "standalone copilot reaches the internet before limiting"
+
+set_column local-network localNetworkBlocked yes
+if [[ $(listed localNetworkBlocked cli:agy) == yes ]]; then pass "Revoke auto-watched and blocked cli:agy"; else fail "cli:agy wasn't added to localNetworkBlocked"; fi
+if [[ $(listed localNetworkBlocked cli:copilot) == yes ]]; then pass "Revoke auto-watched and blocked cli:copilot"; else fail "cli:copilot wasn't added to localNetworkBlocked"; fi
+agy_blocked=$(guest "\$HOME/.local/bin/agy probe '$gateway' '$allowed_host' '$other_host'")
+copilot_blocked=$(guest "\$HOME/.local/bin/copilot probe '$gateway' '$allowed_host' '$other_host'")
+control_blocked=$(guest "$cli_control probe '$gateway' '$allowed_host' '$other_host'")
+expect "$agy_blocked" lan_direct no "standalone agy direct local connection is dropped (proc_pidpath)"
+expect "$agy_blocked" lan_child no "standalone agy child local connection is dropped"
+expect "$copilot_blocked" lan_child no "standalone copilot script local connection is dropped (KERN_PROCARGS2)"
+expect "$control_blocked" lan_child ok "unrelated shell script still reaches the gateway"
+
+guest "\$HOME/.local/bin/agy request 'revoke://request?access=local-network&minutes=1&reason=cli%20test' > '$cli_request' 2>&1 &
+	sleep 4
+	osascript -e 'tell application \"System Events\" to tell process \"Revoke\" to click button \"Allow for 1 minute\" of window 1' >/dev/null 2>&1
+	sleep 3
+	cat '$cli_request'; rm -f '$cli_request'" > /tmp/revoke-cli-answer.$$ 2>/dev/null || true
+if grep -qx yes /tmp/revoke-cli-answer.$$; then pass "traced request from standalone agy printed yes"; else fail "traced request from standalone agy didn't print yes (it said: $(tr '\n' ' ' < /tmp/revoke-cli-answer.$$))"; fi
+rm -f /tmp/revoke-cli-answer.$$
+cli_asked=$(date +%s)
+agy_allowed=$(guest "\$HOME/.local/bin/agy probe '$gateway' '$allowed_host' '$other_host'")
+copilot_still=$(guest "\$HOME/.local/bin/copilot probe '$gateway' '$allowed_host' '$other_host'")
+expect "$agy_allowed" lan_direct ok "standalone agy reaches the gateway while allowed"
+expect "$agy_allowed" lan_child ok "standalone agy child reaches the gateway while allowed"
+expect "$copilot_still" lan_child no "standalone copilot stays blocked while agy is allowed"
+
+# Wait for the 1-minute allowance to end before clicking the panel header (the banner shifts header_y).
+sleep $(( 75 - ($(date +%s) - cli_asked) > 0 ? 75 - ($(date +%s) - cli_asked) : 0 ))
+agy_reblocked=$(guest "\$HOME/.local/bin/agy probe '$gateway' '$allowed_host' '$other_host'")
+expect "$agy_reblocked" lan_direct no "standalone agy is blocked again when its minute is up"
+
+set_column local-network localNetworkBlocked no
+if [[ $(listed localNetworkBlocked cli:agy) == no && $(listed localNetworkBlocked cli:copilot) == no ]]; then
+	pass "Local Network block lifted for both standalone CLIs"
+else
+	fail "Local Network block remained on a standalone CLI"
+fi
+agy_open=$(guest "\$HOME/.local/bin/agy probe '$gateway' '$allowed_host' '$other_host'")
+copilot_open=$(guest "\$HOME/.local/bin/copilot probe '$gateway' '$allowed_host' '$other_host'")
+expect "$agy_open" lan_direct ok "standalone agy reaches the gateway again"
+expect "$copilot_open" lan_child ok "standalone copilot reaches the gateway again"
+
+set_column internet internetLimited yes
+if [[ $(listed internetLimited cli:agy) == yes && $(listed internetLimited cli:copilot) == yes ]]; then
+	pass "Revoke limited internet for cli:agy and cli:copilot"
+else
+	fail "internetLimited didn't include both standalone CLIs"
+fi
+agy_net=$(guest "\$HOME/.local/bin/agy probe '$gateway' '$allowed_host' '$other_host'")
+copilot_net=$(guest "\$HOME/.local/bin/copilot probe '$gateway' '$allowed_host' '$other_host'")
+control_net=$(guest "$cli_control probe '$gateway' '$allowed_host' '$other_host'")
+expect "$agy_net" net_allowed ok "standalone agy reaches the allowed host"
+expect "$agy_net" net_other no "standalone agy to another host is dropped"
+expect "$copilot_net" net_allowed ok "standalone copilot reaches the allowed host"
+expect "$copilot_net" net_other no "standalone copilot to another host is dropped"
+expect "$control_net" net_other ok "unrelated shell script still reaches the other host"
+
+mkdir -p build
+guest "osascript -e 'tell application \"System Events\" to set visible of (every process whose background only is false and visible is true and name is not \"Finder\" and name is not \"Revoke\") to false'" >/dev/null 2>&1 || true
+panel_open && mac shot build/escape-test-cli-panel.png >/dev/null 2>&1 || true
+mac key esc >/dev/null 2>&1 || true
+sleep 2
+
+set_column internet internetLimited no
+agy_net_open=$(guest "\$HOME/.local/bin/agy probe '$gateway' '$allowed_host' '$other_host'")
+copilot_net_open=$(guest "\$HOME/.local/bin/copilot probe '$gateway' '$allowed_host' '$other_host'")
+expect "$agy_net_open" net_other ok "standalone agy reaches the other host again"
+expect "$copilot_net_open" net_other ok "standalone copilot reaches the other host again"
+remove_cli_probes
+
 print "==> Everything switched off at once"
 [[ $(link_handler) == $test_app ]] || die "the test app doesn't handle $test_scheme links, so the link checks would prove nothing (it's $(link_handler))"
 allow_local_network_question
@@ -612,6 +753,34 @@ if [[ -z ${SKIP_TIME_LIMIT:-} ]]; then
 	guest "defaults delete $defaults_domain revokeAfterLimit; defaults delete $defaults_domain limitMinutes; defaults delete $defaults_domain limitStart" >/dev/null 2>&1 || true
 	start_revoke || die "Revoke's filter wasn't there after relaunching"
 fi
+
+print "==> Stopping a standalone CLI"
+install_cli_probes || die "couldn't reinstall agy probe in the VM"
+guest "rm -f '$cli_pids'; (nohup \$HOME/.local/bin/agy sleep '$cli_pids' >/dev/null 2>&1 &)"
+cli_pid_pair=
+for i in {1..20}; do
+	cli_pid_pair=$(guest "cat '$cli_pids' 2>/dev/null" || true)
+	[[ $cli_pid_pair == *" "* ]] && break
+	sleep 0.5
+done
+[[ $cli_pid_pair == *" "* ]] || die "standalone agy sleep probe didn't write its PIDs"
+read -r agy_pid agy_child_pid <<< "$cli_pid_pair"
+if guest "kill -0 $agy_pid && kill -0 $agy_child_pid" >/dev/null 2>&1; then
+	pass "standalone agy and its child sleep are running"
+else
+	fail "standalone agy or its child exited before Stop App"
+fi
+allow_local_network_question
+panel_open || die "couldn't open Revoke's panel"
+click_header running
+sleep 4
+mac key esc >/dev/null 2>&1 || true
+if guest "! kill -0 $agy_pid 2>/dev/null && ! kill -0 $agy_child_pid 2>/dev/null" >/dev/null 2>&1; then
+	pass "Stop All Apps stopped standalone agy and its child process"
+else
+	fail "Stop All Apps left standalone agy ($agy_pid) or child ($agy_child_pid) running"
+fi
+remove_cli_probes
 
 print "==> Revoke --restore-links"
 said=$(restore_links No)

@@ -17,18 +17,27 @@ enum AppIdentity {
         var identifiers: Set<String> = []
         for token in [flow.sourceProcessAuditToken, flow.sourceAppAuditToken].compactMap({ $0 }) {
             guard let pid = pid(from: token) else { continue }
-            if let identifier = signingIdentifier(token: token) { identifiers.insert(identifier) }
+            identifiers.formUnion(identities(
+                pid: pid,
+                signingID: signingIdentifier(token: token),
+                teamID: auditToken(token).flatMap(kernelTeamID(token:)),
+                token: token))
             // The process macOS holds responsible: the app that launched a command,
             // even after the command has detached from it.
-            if let responsible = responsiblePID(of: pid), responsible != pid,
-               let identifier = signingIdentifier(pid: responsible) {
-                identifiers.insert(identifier)
+            if let responsible = responsiblePID(of: pid), responsible != pid {
+                identifiers.formUnion(identities(
+                    pid: responsible,
+                    signingID: signingIdentifier(pid: responsible),
+                    teamID: kernelTeamID(pid: responsible)))
             }
             // The plain parent chain too, in case the responsibility lookup isn't there.
             var ancestor = pid
             for _ in 0..<maxAncestors {
                 guard let parent = parentPID(of: ancestor), parent > 1 else { break }
-                if let identifier = signingIdentifier(pid: parent) { identifiers.insert(identifier) }
+                identifiers.formUnion(identities(
+                    pid: parent,
+                    signingID: signingIdentifier(pid: parent),
+                    teamID: kernelTeamID(pid: parent)))
                 ancestor = parent
             }
             // The app whose resource coalition the process is in. A helper can shed
@@ -42,6 +51,20 @@ enum AppIdentity {
             }
         }
         return identifiers
+    }
+
+    /// Collects the signing identifier and any matching coding-agent CLI IDs for `pid`.
+    /// When `token` is provided, checks liveness around path/argument reads so a reused
+    /// PID cannot attach another process's CLI identity.
+    private static func identities(pid: pid_t, signingID: String?, teamID: String?, token: Data? = nil) -> Set<String> {
+        var result: Set<String> = []
+        if let signingID { result.insert(signingID) }
+        if let token, !isLive(token) { return result }
+        let path = executablePath(of: pid)
+        let arguments = path.map(AgentCLI.isInterpreter(executablePath:)) == true ? processArguments(of: pid) : []
+        if let token, !isLive(token) { return result }
+        result.formUnion(AgentCLI.matchIDs(signingID: signingID, teamID: teamID, path: path, arguments: arguments))
+        return result
     }
 
     /// CS_PLATFORM_BINARY from <sys/codesign.h>: part of macOS itself, which no
@@ -82,18 +105,28 @@ enum AppIdentity {
         kernelIdentifier(pid: pid) ?? signingIdentifier([kSecGuestAttributePid: NSNumber(value: pid)])
     }
 
-    // CS_OPS_STATUS and CS_OPS_IDENTITY from <sys/codesign.h>, which the SDK leaves out.
+    // CS_OPS_STATUS, CS_OPS_IDENTITY, and CS_OPS_TEAMID from <sys/codesign.h>,
+    // which the SDK leaves out.
     private static let statusOperation: UInt32 = 0
     private static let identityOperation: UInt32 = 11
+    private static let teamIDOperation: UInt32 = 14
 
     /// The signing identifier the kernel recorded when the process started, read
     /// with `csops`. It never opens the program's file, which the extension's
     /// sandbox can't read when it's in someone's home folder, as Claude Code's is.
     private static func kernelIdentifier(pid: pid_t) -> String? {
+        kernelString(pid: pid, operation: identityOperation)
+    }
+
+    private static func kernelTeamID(pid: pid_t) -> String? {
+        kernelString(pid: pid, operation: teamIDOperation)
+    }
+
+    private static func kernelString(pid: pid_t, operation: UInt32) -> String? {
         typealias CSOps = @convention(c) (pid_t, UInt32, UnsafeMutableRawPointer?, Int) -> Int32
         guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "csops") else { return nil }
         var blob = [UInt8](repeating: 0, count: 1024)
-        guard unsafeBitCast(symbol, to: CSOps.self)(pid, identityOperation, &blob, blob.count) == 0 else { return nil }
+        guard unsafeBitCast(symbol, to: CSOps.self)(pid, operation, &blob, blob.count) == 0 else { return nil }
         return identity(in: blob)
     }
 
@@ -102,12 +135,35 @@ enum AppIdentity {
     /// csops_internal in bsd/kern/kern_proc.c compares val[5] and val[7]). Without
     /// that call it falls back to the PID form.
     private static func kernelIdentifier(token: audit_token_t) -> String? {
+        kernelString(token: token, operation: identityOperation)
+    }
+
+    private static func kernelTeamID(token: audit_token_t) -> String? {
+        kernelString(token: token, operation: teamIDOperation)
+    }
+
+    private static func kernelString(token: audit_token_t, operation: UInt32) -> String? {
         var token = token
         var blob = [UInt8](repeating: 0, count: 1024)
-        guard let result = csopsAuditToken(identityOperation, &blob, blob.count, &token) else {
-            return kernelIdentifier(pid: pid_t(bitPattern: token.val.5))
+        guard let result = csopsAuditToken(operation, &blob, blob.count, &token) else {
+            return kernelString(pid: pid_t(bitPattern: token.val.5), operation: operation)
         }
         return result == 0 ? identity(in: blob) : nil
+    }
+
+    private static func executablePath(of pid: pid_t) -> String? {
+        var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+        let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
+        return length > 0 ? String(decoding: buffer.prefix(Int(length)).map { UInt8(bitPattern: $0) }, as: UTF8.self) : nil
+    }
+
+    private static func processArguments(of pid: pid_t) -> [String] {
+        var name: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
+        var size = 0
+        guard sysctl(&name, UInt32(name.count), nil, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return [] }
+        var buffer = [UInt8](repeating: 0, count: size)
+        guard sysctl(&name, UInt32(name.count), &buffer, &size, nil, 0) == 0, size > MemoryLayout<Int32>.size else { return [] }
+        return AgentCLI.parseProcArgs2(Data(buffer.prefix(size)))
     }
 
     /// Whether the token's process is still running, rather than gone with its PID
@@ -243,7 +299,10 @@ enum AppIdentity {
                 var token = audit_token_t()
                 token.val.5 = UInt32(bitPattern: pid)
                 token.val.7 = UInt32(bitPattern: versions.pid)
-                if let identifier = kernelIdentifier(token: token) { apps.insert(identifier) }
+                let tokenData = withUnsafeBytes(of: token) { Data($0) }
+                let identifier = kernelIdentifier(token: token)
+                let teamID = kernelTeamID(token: token)
+                apps.formUnion(identities(pid: pid, signingID: identifier, teamID: teamID, token: tokenData))
             }
             return apps
         }

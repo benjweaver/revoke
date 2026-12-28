@@ -46,9 +46,9 @@ struct Row: Identifiable {
     func isAllowed(_ pane: Pane) -> Bool {
         if pane == .running { return isRunning }
         if pane == .localNetwork && isBlockedFromLocalNetwork { return false }
-        // An app macOS has no Local Network entry for was never asked, or isn't one
+        // An app or CLI macOS has no Local Network entry for was never asked, or isn't one
         // macOS asks: it reaches the network all the same, and Revoke can block it.
-        if pane == .localNetwork && canBlockLocalNetwork && client.bundleID != nil && entries[pane] == nil { return true }
+        if pane == .localNetwork && canBlockLocalNetwork && client.filterKey != nil && entries[pane] == nil { return true }
         // The whole internet is what an app has unless Revoke limits it.
         if pane == .internet { return !isInternetLimited }
         return entries[pane]?.access == .allowed
@@ -158,23 +158,28 @@ final class AccessModel: ObservableObject {
         linkTimer = timer
         Self.adoptLinks(settings: settings)
         refresh()
+        refreshRunning()
     }
 
     func refresh() {
         var next = Snapshot()
         if let rows = TCCDatabase.read() {
             next.canReadTCC = true
-            for (client, pane, entry) in rows { next.add(entry, for: client, pane) }
+            for (client, pane, entry) in rows { next.add(entry, for: Self.canonicalClient(client), pane) }
         }
         if let decisions = LocalNetworkStore.read() {
             next.canReadLocalNetwork = true
             for (client, access) in decisions {
-                next.entries[client, default: [:]][.localNetwork] = Entry(access: access)
+                next.add(Entry(access: access), for: Self.canonicalClient(client), .localNetwork)
             }
         }
         // Skydive can need its own network rules before it asks for screen access.
         let skydive = Client.bundle(AppInfo.skydive)
         if next.entries[skydive] == nil, AppInfo.isInstalled(skydive) { next.entries[skydive] = [:] }
+        for cli in AgentCLI.all {
+            let client = Client(key: cli.id)
+            if next.entries[client] == nil, AppInfo.isInstalled(client) { next.entries[client] = [:] }
+        }
         // Profiles stay editable after an app quits, even with no privacy entries.
         for client in settings.profiledClients where next.entries[client] == nil && AppInfo.isInstalled(client) {
             next.entries[client] = [:]
@@ -187,10 +192,15 @@ final class AccessModel: ObservableObject {
         enforceTimeLimit()
     }
 
-    /// Looks for the watched apps that have something running, for Stop App. That takes
+    private static func canonicalClient(_ client: Client) -> Client {
+        guard case .path(let path) = client, let key = AgentCLI.canonicalKey(forPath: path) else { return client }
+        return Client(key: key)
+    }
+
+    /// Looks for the watched apps and CLIs that have something running, for Stop App. That takes
     /// a look at every process, so it's done when the panel opens rather than each refresh.
     func refreshRunning() {
-        let stoppable = Set(Processes.pids(of: watchedBundleIDs).keys)
+        let stoppable = Set(Processes.pids(of: watchedFilterKeys).keys)
         if stoppable != stoppableIDs { stoppableIDs = stoppable }
         noteRunning(stoppable)
     }
@@ -233,10 +243,15 @@ final class AccessModel: ObservableObject {
             .filter(AppInfo.isInstalled)
     }
 
-    /// Every watched app, by bundle ID, running or in a list.
-    private var watchedBundleIDs: [String] {
-        Set(snapshot.entries.keys).union(settings.addedClients).union(networkClients).union(runningAppIDs.map(Client.bundle))
-            .filter(settings.isWatched).compactMap(\.bundleID)
+    /// Every watched app or known CLI, by bundle ID or `cli:` key, running or in a list.
+    private var watchedFilterKeys: [String] {
+        Set(snapshot.entries.keys)
+            .union(settings.addedClients)
+            .union(networkClients)
+            .union(runningAppIDs.map(Client.init(key:)))
+            .union(AgentCLI.all.map { Client(key: $0.id) })
+            .filter(settings.isWatched)
+            .compactMap(\.filterKey)
     }
 
     // MARK: - Reading
@@ -248,8 +263,9 @@ final class AccessModel: ObservableObject {
         var all = snapshot.entries
         if watched {
             for client in networkClients.union(settings.addedClients) where all[client] == nil { all[client] = [:] }
-            for id in runningAppIDs.union(stoppableIDs) where all[.bundle(id)] == nil && settings.isWatched(.bundle(id)) {
-                all[.bundle(id)] = [:]
+            for id in runningAppIDs.union(stoppableIDs) {
+                let client = Client(key: id)
+                if all[client] == nil && settings.isWatched(client) { all[client] = [:] }
             }
         }
         return makeRows(all.filter { client, entries in
@@ -263,7 +279,7 @@ final class AccessModel: ObservableObject {
     /// is deleted, or replaced by one with a new bundle ID.
     var leftoverRows: [Row] {
         makeRows(snapshot.entries.filter { client, entries in
-            isMissing(client) && entries.keys.contains { $0.tccService != nil }
+            client.bundleID != nil && isMissing(client) && entries.keys.contains { $0.tccService != nil }
         })
     }
 
@@ -271,7 +287,14 @@ final class AccessModel: ObservableObject {
     /// apps can (the Screen Sharing agent is a plain bundle Launch Services doesn't
     /// list), so they never count: macOS grants their access again on its own.
     func isMissing(_ client: Client) -> Bool {
-        client.bundleID != nil && !AppInfo.isInstalled(client) && !isAppleSystem(client)
+        switch client {
+        case .bundle:
+            !AppInfo.isInstalled(client) && !isAppleSystem(client)
+        case .cli(let id):
+            !AppInfo.isInstalled(client) && !stoppableIDs.contains(id) && !networkClients.contains(client)
+        case .path:
+            false
+        }
     }
 
     /// Parts of macOS that aren't apps, which System Settings doesn't list either, and
@@ -296,9 +319,9 @@ final class AccessModel: ObservableObject {
                 isBlockedFromLocalNetwork: isBlockedFromLocalNetwork(client),
                 isInternetLimited: isInternetLimited(client),
                 canBlockLocalNetwork: filter.isOn,
-                isRunning: client.bundleID.map { runningAppIDs.contains($0) || stoppableIDs.contains($0) } ?? false,
-                localNetworkUntil: client.bundleID.flatMap { allowances.localNetwork[$0] },
-                internetUntil: client.bundleID.flatMap { allowances.internet[$0] })
+                isRunning: client.filterKey.map { runningAppIDs.contains($0) || stoppableIDs.contains($0) } ?? false,
+                localNetworkUntil: client.filterKey.flatMap { allowances.localNetwork[$0] },
+                internetUntil: client.filterKey.flatMap { allowances.internet[$0] })
         }
         .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
@@ -316,9 +339,11 @@ final class AccessModel: ObservableObject {
         !runningNames.isEmpty || !settings.lockFollowsRunningOnly && !exposedNames.isEmpty
     }
 
-    /// Watched apps that are running now, helpers counted as their app.
+    /// Watched apps and standalone CLIs that are running now, helpers counted as their app.
     var runningNames: [String] {
-        runningAppIDs.filter { settings.isWatched(.bundle($0)) }.map { AppInfo.name(.bundle($0)) }
+        runningAppIDs.union(stoppableIDs.filter { $0.hasPrefix(AgentCLI.prefix) })
+            .filter { settings.isWatched(Client(key: $0)) }
+            .map { AppInfo.name(Client(key: $0)) }
     }
 
     /// The outermost app a helper sits inside, such as Claude.app for Claude Helper.
@@ -327,9 +352,9 @@ final class AccessModel: ObservableObject {
         return Bundle(path: String(path[..<end.lowerBound]) + ".app")?.bundleIdentifier
     }
 
-    /// Whether the app is running now, for the dot under its icon in the panel.
+    /// Whether the app or CLI is running now, for the dot under its icon in the panel.
     func isRunning(_ client: Client) -> Bool {
-        client.bundleID.map(runningIDs.contains) ?? false
+        client.filterKey.map { runningIDs.contains($0) || stoppableIDs.contains($0) } ?? false
     }
 
     /// Watched apps with the local network or the whole internet on only for now.
@@ -350,7 +375,7 @@ final class AccessModel: ObservableObject {
 
     /// Every installed app the settings could list, watched ones first.
     var knownClients: [Client] {
-        let running = runningAppIDs.union(stoppableIDs).map(Client.bundle).filter(settings.isWatched)
+        let running = runningAppIDs.union(stoppableIDs).map(Client.init(key:)).filter(settings.isWatched)
         // A newly opened app can have no privacy entries, especially without
         // Full Disk Access. Offer it in Settings before the first grant. Merely
         // listing it here doesn't add it to the watched set or the panel. Finder and
@@ -370,9 +395,9 @@ final class AccessModel: ObservableObject {
         }
     }
 
-    /// Whether the network filter is keeping an app off the local network now.
+    /// Whether the network filter is keeping an app or CLI off the local network now.
     func isBlockedFromLocalNetwork(_ client: Client) -> Bool {
-        filter.isOn && client.bundleID.map(settings.localNetworkBlocked.contains) == true
+        filter.isOn && client.filterKey.map(settings.localNetworkBlocked.contains) == true
     }
 
     // MARK: - Changing access
@@ -381,7 +406,7 @@ final class AccessModel: ObservableObject {
     /// can change command-line tools, so those open it. Local Network is Revoke's
     /// own block once the network filter is on, and System Settings' switch before.
     func set(_ pane: Pane, on: Bool, for client: Client) {
-        if on, filter.isOn, let id = client.bundleID, let minutes = settings.profile(for: id).networkMinutes(pane) {
+        if on, filter.isOn, let id = client.filterKey, let minutes = settings.profile(for: id).networkMinutes(pane) {
             if pane == .localNetwork, snapshot.entries[client]?[pane]?.access == .denied {
                 if let url = pane.settingsURL { NSWorkspace.shared.open(url) }
             } else {
@@ -393,7 +418,7 @@ final class AccessModel: ObservableObject {
             setInternetLimited(!on, for: client)
         } else if pane == .links {
             if on { giveLinksBack([client]) } else { revoke([client], panes: [.links], reason: nil) }
-        } else if pane == .localNetwork, filter.isOn, let id = client.bundleID {
+        } else if pane == .localNetwork, filter.isOn, let id = client.filterKey {
             setLocalNetworkBlocked(!on, for: [id])
             // macOS's own switch has to be on too.
             if on, snapshot.entries[client]?[.localNetwork]?.access == .denied, let url = pane.settingsURL {
@@ -428,7 +453,7 @@ final class AccessModel: ObservableObject {
         } else if pane == .internet {
             // On gives the whole internet back to those that are limited; off limits
             // every watched app, each to its own developer's hosts.
-            for row in rows where row.client.bundleID != nil && row.isInternetLimited == on {
+            for row in rows where row.client.filterKey != nil && row.isInternetLimited == on {
                 set(pane, on: on, for: row.client)
             }
         } else if pane == .links {
@@ -443,17 +468,17 @@ final class AccessModel: ObservableObject {
             }
         } else if pane == .localNetwork, filter.isOn {
             let clients = rows.map(\.client)
-            let ids = clients.compactMap(\.bundleID)
+            let ids = clients.compactMap(\.filterKey)
             if on {
                 let lift = Allowances.liftingLocalNetwork(
                     ids.filter(settings.localNetworkBlocked.contains),
                     minutes: { settings.profile(for: $0).localNetworkMinutes },
-                    access: { snapshot.entries[.bundle($0)]?[.localNetwork]?.access })
-                for (id, minutes) in lift.timed { setTimer(pane, for: .bundle(id), duration: .timed(minutes)) }
+                    access: { snapshot.entries[Client(key: $0)]?[.localNetwork]?.access })
+                for (id, minutes) in lift.timed { setTimer(pane, for: Client(key: id), duration: .timed(minutes)) }
                 if !lift.ongoing.isEmpty { setLocalNetworkBlocked(false, for: lift.ongoing) }
                 // Queued, so it isn't replaced by what the switches above report.
                 if !lift.needSettings.isEmpty {
-                    let names = lift.needSettings.map { AppInfo.name(.bundle($0)) }.sorted().formatted(.list(type: .and))
+                    let names = lift.needSettings.map { AppInfo.name(Client(key: $0)) }.sorted().formatted(.list(type: .and))
                     enqueue { self.note("Allow Local Network for \(names) in System Settings, then start the timer in Revoke") }
                 }
                 let noneAllowed = clients.contains { snapshot.entries[$0]?[.localNetwork]?.access == .denied }
@@ -474,7 +499,7 @@ final class AccessModel: ObservableObject {
     /// Only automatic runs consult the app's quit and sleep preferences.
     func revokeWatched(panes: [Pane] = Pane.access, trigger: RevocationTrigger = .manual, reason: String?) {
         let clients = Set(snapshot.entries.keys).union(settings.addedClients).union(networkClients)
-            .union(runningAppIDs.union(stoppableIDs).map(Client.bundle))
+            .union(runningAppIDs.union(stoppableIDs).map(Client.init(key:)))
         revoke(clients.filter { settings.shouldRevoke($0, on: trigger) }, panes: panes, reason: reason)
     }
 
@@ -538,7 +563,7 @@ final class AccessModel: ObservableObject {
     /// A choice in the panel applies to one switch. The filter changes its
     /// deadline or lifts its restriction without an intervening block.
     func setTimer(_ pane: Pane, for client: Client, duration: NetworkDuration, replacing end: Date? = nil) {
-        guard let id = client.bundleID, filter.isOn else { return }
+        guard let id = client.filterKey, filter.isOn else { return }
         if end == nil {
             guard case .timed = duration,
                   Allowances.availableTimers(for: client, filterIsOn: filter.isOn,
@@ -569,7 +594,7 @@ final class AccessModel: ObservableObject {
 
     /// A Local Network switch in the panel, sent to the network filter.
     private func setLocalNetworkBlocked(_ block: Bool, for ids: [String]) {
-        let names = ids.map { AppInfo.name(.bundle($0)) }.sorted().formatted(.list(type: .and))
+        let names = ids.map { AppInfo.name(Client(key: $0)) }.sorted().formatted(.list(type: .and))
         enqueue {
             let result = if block { await self.filter.block(ids) } else { await self.filter.unblock(ids) }
             let text: String
@@ -590,22 +615,22 @@ final class AccessModel: ObservableObject {
 
     // MARK: - The internet
 
-    /// Whether the filter is keeping an app to its model provider's hosts now.
+    /// Whether the filter is keeping an app or CLI to its model provider's hosts now.
     func isInternetLimited(_ client: Client) -> Bool {
-        filter.isOn && client.bundleID.map(settings.internetLimited.contains) == true
+        filter.isOn && client.filterKey.map(settings.internetLimited.contains) == true
     }
 
-    /// The hosts an app keeps when it's limited: its developer's own and the ones
+    /// The hosts an app or CLI keeps when it's limited: its developer's own and the ones
     /// added in Settings.
     func internetHosts(for client: Client) -> [String] {
-        let own = client.vendor.flatMap { InternetHosts.builtIn[$0] } ?? []
+        let own = (client.internetVendor ?? client.vendor).flatMap { InternetHosts.builtIn[$0] } ?? []
         return Array(Set(own + settings.extraInternetHosts)).sorted()
     }
 
     /// The panel's choice between the whole internet and the app's model provider
     /// only. Network requests can also lift a limit with the person's consent.
     func setInternetLimited(_ limit: Bool, for client: Client) {
-        guard let id = client.bundleID else { return }
+        guard let id = client.filterKey else { return }
         let name = AppInfo.name(client)
         let hosts = internetHosts(for: client)
         enqueue {
@@ -642,7 +667,7 @@ final class AccessModel: ObservableObject {
     func allowNetwork(_ pane: Pane, for ids: [String], duration: NetworkDuration, replacing end: Date? = nil,
                       completion: @escaping (Bool) -> Void = { _ in }) {
         guard !ids.isEmpty, pane == .localNetwork || pane == .internet else { return completion(false) }
-        let names = ids.map { AppInfo.name(.bundle($0)) }.sorted().formatted(.list(type: .and))
+        let names = ids.map { AppInfo.name(Client(key: $0)) }.sorted().formatted(.list(type: .and))
         let access = pane == .internet ? "the whole internet" : pane.title
         enqueue {
             if let end {
@@ -698,7 +723,7 @@ final class AccessModel: ObservableObject {
 
     /// `reason` finishes "Revoked access for … when …"; nil means the person asked.
     func revoke(_ clients: [Client], panes: [Pane], reason: String?) {
-        let ids = clients.compactMap(\.bundleID).sorted()
+        let ids = clients.compactMap(\.filterKey).sorted()
         guard !ids.isEmpty else { return }
         // Notice level keeps a record: log show --predicate 'subsystem == "dev.benjweaver.Revoke"'
         log.notice("Revoking \(panes.map(\.shortTitle), privacy: .public) for \(ids, privacy: .public)")
@@ -726,7 +751,7 @@ final class AccessModel: ObservableObject {
         // is sent, blocked already or not, since the panel's copy of the list may be stale.
         var newlyBlocked: Set<String> = []
         var filterFailure: String?
-        let installed = ids.filter { !isMissing(.bundle($0)) }
+        let installed = ids.filter { !isMissing(Client(key: $0)) }
         if panes.contains(.localNetwork), filter.isOn, !installed.isEmpty {
             let wasBlocked = settings.localNetworkBlocked
             switch await filter.block(installed) {
@@ -747,7 +772,7 @@ final class AccessModel: ObservableObject {
         // or the app’s profile to have revoking limit the internet too.
         if panes.count > 1, panes.contains(.localNetwork), filter.isOn {
             for id in installed where settings.limitsInternetOnRevoke(id) || allowances.internet[id] != nil {
-                switch await filter.limitInternet([id], hosts: internetHosts(for: .bundle(id))) {
+                switch await filter.limitInternet([id], hosts: internetHosts(for: Client(key: id))) {
                 case .success(let list): settings.adoptInternetLimited(list)
                 case .failure(let error): filterFailure = filterFailure ?? error.localizedDescription
                 }
@@ -758,16 +783,19 @@ final class AccessModel: ObservableObject {
         // Links. Automatic runs leave file types be: macOS asks the person to confirm
         // each one, and nobody may be there to answer.
         if panes.contains(.links) {
-            for id in ids where !isMissing(.bundle(id)) {
-                if let error = await takeLinks(of: .bundle(id), files: reason == nil) {
-                    failures[AppInfo.name(.bundle(id))] = error
+            for id in ids {
+                let client = Client(key: id)
+                guard client.bundleID != nil, !isMissing(client) else { continue }
+                if let error = await takeLinks(of: client, files: reason == nil) {
+                    failures[AppInfo.name(client)] = error
                 }
             }
         }
         let services = panes.flatMap(\.tccutilServices)
         for id in ids where !services.isEmpty {
-            let client = Client.bundle(id)
-            if let error = await Revoker.reset(services, for: id, installed: !isMissing(client)) {
+            let client = Client(key: id)
+            guard client.bundleID != nil else { continue }
+            if let error = await Revoker.reset(services, for: id, installed: AppInfo.hasAppBundle(client)) {
                 log.error("tccutil reset \(services, privacy: .public) \(id, privacy: .public): \(error, privacy: .public)")
                 failures[AppInfo.name(client)] = error
             }
@@ -778,14 +806,14 @@ final class AccessModel: ObservableObject {
         // whose entries are gone.
         var revoked: [String] = []
         var cleared = 0
-        for client in ids.map(Client.bundle) {
+        for client in ids.map(Client.init(key:)) {
             if isMissing(client) {
                 if panes.contains(where: { before.entries[client]?[$0] != nil && snapshot.entries[client]?[$0] == nil }) {
                     cleared += 1
                 }
             } else if panes.contains(where: {
                 before.entries[client]?[$0]?.access == .allowed && snapshot.entries[client]?[$0]?.access != .allowed
-            }) || client.bundleID.map(newlyBlocked.contains) == true
+            }) || client.filterKey.map(newlyBlocked.contains) == true
                 && before.entries[client]?[.localNetwork]?.access != .denied {
                 revoked.append(AppInfo.name(client))
             }
@@ -798,7 +826,7 @@ final class AccessModel: ObservableObject {
         }
         // What Revoke can't see, it can only say it reset.
         if panes.contains(.other) {
-            let reset = ids.map(Client.bundle).filter { !isMissing($0) }.map(AppInfo.name)
+            let reset = ids.map(Client.init(key:)).filter { $0.bundleID != nil && !isMissing($0) }.map(AppInfo.name)
                 .filter { failures[$0] == nil }.sorted()
             if !reset.isEmpty { changes.append("reset other access for \(reset.formatted(.list(type: .and)))") }
         }
@@ -991,6 +1019,10 @@ final class AccessModel: ObservableObject {
 
     /// Opens the app, as switching Running on does.
     private func open(_ client: Client) {
+        if client.isCLI || !AppInfo.hasAppBundle(client) {
+            lastActivity = Activity(text: "Start \(AppInfo.name(client)) from your terminal or T3 Code", isError: false)
+            return
+        }
         guard let id = client.bundleID, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else {
             lastActivity = Activity(text: "Revoke can't find \(AppInfo.name(client)) to open it", isError: true)
             return
@@ -1004,15 +1036,15 @@ final class AccessModel: ObservableObject {
         }
     }
 
-    /// Stops the app, its helpers, and everything they started.
+    /// Stops the app or CLI, its helpers, and everything they started.
     func stop(_ client: Client) {
-        guard let id = client.bundleID else { return }
+        guard let id = client.filterKey else { return }
         enqueue { await self.performStop([id], none: "\(AppInfo.name(client)) isn't running") }
     }
 
-    /// Stops every watched app that way, and leaves their switches as they are.
+    /// Stops every watched app and CLI that way, and leaves their switches as they are.
     func stopAll() {
-        let ids = watchedBundleIDs
+        let ids = watchedFilterKeys
         enqueue { await self.performStop(ids, none: "No watched apps are running") }
     }
 
@@ -1023,7 +1055,7 @@ final class AccessModel: ObservableObject {
             return
         }
         let count = await Processes.stop(found.values.reduce(into: Set()) { $0.formUnion($1) })
-        let names = found.keys.map { AppInfo.name(.bundle($0)) }.sorted()
+        let names = found.keys.map { AppInfo.name(Client(key: $0)) }.sorted()
         let text = "Stopped \(names.formatted(.list(type: .and))) (\(count) \(count == 1 ? "process" : "processes"))"
         log.notice("\(text, privacy: .public)")
         lastActivity = Activity(text: text, isError: false)
@@ -1082,17 +1114,19 @@ final class AccessModel: ObservableObject {
         let now = Date()
         var next: Date?
         func wake(at date: Date) { next = min(next ?? date, date) }
-        let clients = Set(snapshot.entries.keys).union(seenRunning.keys.map(Client.bundle))
+        let clients = Set(snapshot.entries.keys).union(seenRunning.keys.map(Client.init(key:)))
         for client in clients {
-            guard let id = client.bundleID, let limit = settings.timeLimit(for: client) else { continue }
+            guard let id = client.filterKey, let limit = settings.timeLimit(for: client) else { continue }
             if let retry = limitRetry[id] {
                 if retry > now { wake(at: retry); continue }
                 limitRetry[id] = nil
             }
             var due: [Pane] = []
-            for pane in Pane.allCases where pane.tccService != nil {
-                guard let deadline = limit.deadline(for: snapshot.entries[client]?[pane]) else { continue }
-                if deadline <= now { due.append(pane) } else { wake(at: deadline) }
+            if client.bundleID != nil {
+                for pane in Pane.allCases where pane.tccService != nil {
+                    guard let deadline = limit.deadline(for: snapshot.entries[client]?[pane]) else { continue }
+                    if deadline <= now { due.append(pane) } else { wake(at: deadline) }
+                }
             }
             var ranTooLong = false
             if let seen = seenRunning[id] {
@@ -1101,7 +1135,7 @@ final class AccessModel: ObservableObject {
             }
             guard !due.isEmpty || ranTooLong else { continue }
 
-            var panes = due + [.links, .other]
+            var panes: [Pane] = client.bundleID != nil ? due + [.links, .other] : []
             if ranTooLong {
                 panes.append(.localNetwork)
                 // The next limit counts from now while it's still running, or from
@@ -1109,6 +1143,7 @@ final class AccessModel: ObservableObject {
                 let running = runningAppIDs.contains(id) || !Processes.pids(of: [id]).isEmpty
                 seenRunning[id] = running ? now : nil
             }
+            guard !panes.isEmpty else { continue }
             revokeForTimeLimit(client, panes: panes, due: due)
         }
 
@@ -1125,7 +1160,7 @@ final class AccessModel: ObservableObject {
     /// afterward, because tccutil failed or macOS kept the entry, the app waits a few
     /// minutes before the next try rather than running tccutil again at once.
     private func revokeForTimeLimit(_ client: Client, panes: [Pane], due: [Pane]) {
-        guard let id = client.bundleID else { return }
+        guard let id = client.filterKey else { return }
         log.notice("Revoking \(panes.map(\.shortTitle), privacy: .public) for \(id, privacy: .public) at its time limit")
         enqueue {
             await self.perform(ids: [id], panes: panes, reason: "its time limit ran out")

@@ -106,9 +106,7 @@ sleep 4
 # Started hidden, so the grid shows them running without a window in the way.
 mac run 'open -g -a Claude; open -g -a ChatGPT'
 sleep 12
-for p in Claude ChatGPT; do
-	mac run "osascript -e 'tell application \"System Events\" to set visible of process \"$p\" to false'"
-done
+mac run "osascript -e 'tell application \"System Events\" to set visible of (every process whose background only is false and visible is true and name is not \"Finder\" and name is not \"Revoke\") to false'" >/dev/null 2>&1 || true
 # Starting the agents leaves "running in the background" banners, which prep clears.
 mac prep light
 

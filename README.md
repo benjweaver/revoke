@@ -31,7 +31,7 @@ left on, set **Menu bar lock opens** in Settings to **Only while a watched app i
 | Input | Input Monitoring: the app can see every key you press and every click | The same |
 | Full Disk | Full Disk Access: the app can read and change all your files, other apps' data included | The same |
 | Local Network | The app can reach devices on your network, or they can connect to it | Blocks both with Revoke's network filter (below) |
-| Links | Web pages, emails, documents, and other apps can open it with a link (`claude://`, `codex://`, `claude-cli://`, `cursor://`, `antigravity://`, `dsh://`) or a file (`.skill`, `.mcpb`) | Revoke opens instead, shows you the whole link and who sent it, and opens the app only if you say so (below) |
+| Links | Web pages, emails, documents, and other apps can open it with a link (`claude://`, `codex://`, `claude-cli://`, `cursor://`, `antigravity://`, `dsh://`, `t3code://`) or a file (`.skill`, `.mcpb`) | Revoke opens instead, shows you the whole link and who sent it, and opens the app only if you say so (below) |
 | Other | A menu rather than a switch: what the app can ask for that macOS doesn't let Revoke see (below) | Choose one to reset it with `tccutil`, or all of them |
 | Revoke | A button, live while any of the app's access switches is on | Switches off every access switch the app has, Links included, and resets Other, leaving Running as it is |
 
@@ -86,7 +86,10 @@ macOS asks you to confirm each one and nobody may be there to answer. Apps keep 
 Claude, ChatGPT, Cursor, Google Antigravity (and Antigravity IDE), DeepSeek Harness,
 and the other coding agents and editors Revoke knows are watched by default: Grok Bot,
 VS Code, VS Code Insiders, VSCodium, Windsurf (now Devin Desktop), Zed and Zed Preview,
-Kiro, Trae and Trae CN, Void, CodeBuddy, Factory, the GitHub Copilot app, and Conductor.
+Kiro, Trae and Trae CN, Void, CodeBuddy, Factory, the GitHub Copilot app, Conductor, OpenCode,
+and T3 Code. Revoke also watches standalone coding-agent CLIs when run outside an app:
+`t3`, `claude`, `codex`, `agy`, `cursor-agent`, `grok`, `copilot`, `kiro-cli`,
+`opencode`, `pi`, `muse`, `fx`, `devin`, `gemini`, and `droid`.
 Any other app can be added in Settings. On macOS, OpenAI's are ChatGPT, which is the
 Codex app renamed (it keeps Codex's bundle ID and `codex://` links, and bundles the
 Codex CLI), and Codex Computer Use, a background app of its own that macOS also calls
@@ -171,8 +174,13 @@ malware could give itself screen recording. So:
 - **System Audio Recording Only** is stored in a per-user database that macOS 27 keeps
   in a protected container no app can read. Revoke can't show it, but revoking Screen &
   Audio clears it too.
-- **Command-line tools** without a bundle ID (listed by path) can only be changed in
-  System Settings.
+- **Command-line tools** without a bundle ID (listed by path) can only have their
+  macOS privacy permissions changed in System Settings, because `tccutil` only takes
+  bundle IDs. For the known coding-agent CLIs listed above, Revoke still tracks
+  Running / Stop App and filters Local Network and Internet when they run outside an
+  app. When you run a CLI inside T3 Code, it also inherits T3 Code's resource
+  coalition; a detached process started from a shared Terminal does not get its own
+  coalition.
 - **Location Services** keeps its list in a file only macOS's location daemon can read,
   and `tccutil` can't reset it, so Revoke doesn't show it or change it.
 - **Open at Login and Allow in the Background** are kept in a list only macOS can
@@ -358,7 +366,7 @@ the same request from the same app is ignored for a minute.
 ## Links
 
 A quit agent isn't out of reach. Any web page can ask the browser to open a
-`claude://`, `codex://`, `cursor://`, `antigravity://`, or `dsh://` link, an email or a
+`claude://`, `codex://`, `cursor://`, `antigravity://`, `dsh://`, or `t3code://` link, an email or a
 chat message can carry one, and macOS starts the app with whatever the link holds; a
 downloaded `.skill` or `.mcpb` file opens in Claude or Codex the same way. That can
 hand an agent instructions while you're away, or dressed up as something else: prompt
@@ -371,7 +379,7 @@ Mac that's `claude://` for Claude, `codex://` for ChatGPT (which also lists `htt
 for Cursor, `antigravity://` for Antigravity, `grokbot://` and `sand://` for Grok Bot,
 `.skill`, `.dxt`, and `.mcpb` files, and Claude's sign-in scheme. Claude Code registers
 `claude-cli://` by writing itself a small URL Handler app in `~/Applications`, which
-Revoke shows under Claude Code. DeepSeek Harness registers `dsh://`. An editor's claim
+Revoke shows under Claude Code. DeepSeek Harness registers `dsh://`, and T3 Code registers `t3code://` and `t3code-dev://`. An editor's claim
 on source files (`.py`, `.js`, `.md`, and the rest, registered as Editor) is left
 alone: that's how the editor opens code, and taking it would put Revoke in front of
 every one of them.

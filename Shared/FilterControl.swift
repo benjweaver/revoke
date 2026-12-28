@@ -9,7 +9,7 @@ import Foundation
 /// the apps blocked at that moment.
 @objc(RevokeFilterControl)
 protocol FilterControl {
-    /// The apps, by code-signing identifier, kept off the local network.
+    /// The apps and known CLIs, by code-signing identifier or `cli:` ID, kept off the local network.
     func getBlocked(reply: @escaping @Sendable ([String]) -> Void)
     /// Adds apps to the list.
     func block(_ identifiers: [String], reply: @escaping @Sendable ([String]) -> Void)
@@ -32,7 +32,7 @@ protocol FilterControl {
     /// back itself when the time is up.
     func allowInternet(_ identifiers: [String], minutes: Int, reply: @escaping @Sendable ([String]) -> Void)
 
-    /// When each allowance given for a while ends, by code-signing identifier: first
+    /// When each allowance given for a while ends, by code-signing identifier or `cli:` ID: first
     /// the blocked apps let onto the local network, then the limited apps given the
     /// whole internet. The panel shows these, so on-for-now doesn't look like on.
     func getAllowances(reply: @escaping @Sendable ([String: Date], [String: Date]) -> Void)

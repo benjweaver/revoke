@@ -31,11 +31,16 @@ final class GrantHelper {
         [.deviceControl, .screenRecording, .inputMonitoring, .fullDiskAccess].contains(pane)
     }
 
-    /// Where the app is: its bundle, or the tool itself for one listed by path.
+    /// Where the app is: its bundle, its standalone CLI executable, or the tool itself.
     static func location(of client: Client) -> URL? {
         switch client {
-        case .bundle(let id): NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)
-        case .path(let path): FileManager.default.fileExists(atPath: path) ? URL(fileURLWithPath: path) : nil
+        case .bundle(let id):
+            NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)
+                ?? AppInfo.installedCLIPath(client).map(URL.init(fileURLWithPath:))
+        case .cli:
+            AppInfo.installedCLIPath(client).map(URL.init(fileURLWithPath:))
+        case .path(let path):
+            FileManager.default.fileExists(atPath: path) ? URL(fileURLWithPath: path) : nil
         }
     }
 

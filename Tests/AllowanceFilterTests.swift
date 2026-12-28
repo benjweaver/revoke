@@ -17,6 +17,7 @@ struct AllowanceFilterTests {
         #expect(choices(app, local: false) == [.internet])
         #expect(choices(app, filter: false).isEmpty)
         #expect(choices(.path("/example/tool")).isEmpty)
+        #expect(choices(.cli("cli:codex")) == [.localNetwork, .internet])
         #expect(choices(app, local: false, internet: false).isEmpty)
     }
 
@@ -44,10 +45,10 @@ struct AllowanceFilterTests {
     @Test func networkListIncludesAppsWithOnlyATimerAndDeduplicatesThem() {
         let end = Date(timeIntervalSince1970: 500)
         let timers = Allowances(localNetwork: ["org.example.a": end, "org.example.b": end],
-                                internet: ["org.example.a": end, "org.example.c": end])
-        let clients = timers.clients(blocked: ["org.example.c"], limited: ["org.example.d"])
+                                internet: ["org.example.a": end, "cli:codex": end])
+        let clients = timers.clients(blocked: ["cli:codex"], limited: ["org.example.d"])
         #expect(clients == [.bundle("org.example.a"), .bundle("org.example.b"),
-                            .bundle("org.example.c"), .bundle("org.example.d")])
+                            .cli("cli:codex"), .bundle("org.example.d")])
     }
 
     @Test func timeChangesCountFromNowAndRestoreTheOriginalRestrictions() throws {

@@ -14,7 +14,7 @@ struct PermissionProfileView: View {
         _draft = State(initialValue: settings.profile(for: id))
     }
 
-    private var client: Client { .bundle(id) }
+    private var client: Client { Client(key: id) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -67,6 +67,9 @@ struct PermissionProfileView: View {
     private var automaticNote: String {
         if !settings.isWatched(client) {
             return "These three rules are paused until you watch this app in Settings."
+        }
+        if client.isCLI {
+            return "Time limit and sleep or screen lock apply to this CLI; quit applies to desktop apps. A new time limit starts when you save. Revoke must be running."
         }
         return "Quit applies when the last watched app from this developer quits. A new time limit starts when you save. Revoke must be running."
     }

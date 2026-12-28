@@ -72,25 +72,40 @@ struct PaneTests {
     @Test func codingAgentsAreWatchedWhateverTheirBundleIDLooksLike() {
         // Cursor ships under a ToDesktop ID; Grok Bot is made by Anysphere.
         // DeepSeek's current app is com.deepseek.dsh; older builds were com.deepseek.harness.
-        for id in ["com.todesktop.230313mzl4w4u92", "com.anysphere.sand", "com.microsoft.VSCode", "com.openai.codex",
+        for id in ["com.todesktop.230313mzl4w4u92", "co.anysphere.cursor", "com.anysphere.sand", "com.microsoft.VSCode", "com.openai.codex",
                    "dev.zed.Zed", "dev.zed.Zed-Preview", "dev.kiro.desktop", "com.trae.app", "cn.trae.app",
                    "com.google.antigravity", "com.google.antigravity-ide", "com.exafunction.windsurf",
                    "com.deepseek.dsh", "com.deepseek.harness", "com.tencent.codebuddy", "com.tencent.codebuddycn",
-                   "ai.factory.desktop", "com.electron.factory"] {
+                   "ai.factory.desktop", "com.electron.factory",
+                   "ai.opencode.desktop",
+                   "com.t3tools.t3code", "com.t3tools.t3code.dev", "com.t3tools.T3Code"] {
             #expect(Client.bundle(id).vendor.map(Client.watchedVendors.contains) == true, "\(id)")
         }
         // Helpers belong to the app. Other apps from the same shared prefix do not.
         #expect(Client.bundle("com.todesktop.230313mzl4w4u92.helper").vendor == "com.todesktop.230313mzl4w4u92")
         #expect(Client.bundle("com.google.antigravity.helper.GPU").vendor == "com.google.antigravity")
         #expect(Client.bundle("com.microsoft.VSCode.helper").vendor == "com.microsoft.vscode")
+        #expect(Client.bundle("ai.opencode.desktop.helper.GPU").vendor == "ai.opencode.desktop")
+        #expect(Client.bundle("com.t3tools.t3code.helper").vendor == "com.t3tools.t3code")
+        #expect(Client.bundle("com.t3tools.t3code.helper.GPU").vendor == "com.t3tools.t3code")
+        #expect(Client.bundle("com.t3tools.t3code.dev.helper").vendor == "com.t3tools.t3code.dev")
         #expect(Client.bundle("com.deepseek.dsh").vendor == Client.bundle("com.deepseek.harness").vendor)
         #expect(Client.bundle("com.todesktop.other").vendor.map(Client.watchedVendors.contains) == false)
         #expect(Client.bundle("com.google.Chrome").vendor.map(Client.watchedVendors.contains) == false)
         #expect(Client.bundle("com.tencent.xin").vendor.map(Client.watchedVendors.contains) == false)
+        #expect(Client.bundle("com.t3tools.other").vendor.map(Client.watchedVendors.contains) == false)
+        // Standalone CLIs are watched by their own cli: vendor key; unknown cli: keys are not.
+        #expect(Client.cli("cli:codex").vendor.map(Client.watchedVendors.contains) == true)
+        #expect(Client.cli("cli:agy").vendor.map(Client.watchedVendors.contains) == true)
+        #expect(Client(key: "cli:codex") == .cli("cli:codex"))
+        #expect(Client.cli("cli:codex").bundleID == nil)
+        #expect(Client.cli("cli:codex").filterKey == "cli:codex")
+        #expect(Client.cli("cli:unknown").vendor.map(Client.watchedVendors.contains) == false)
         // Single apps are their own vendor, so quitting one doesn't revoke the rest.
         #expect(Client.bundle("com.microsoft.VSCode").vendor != Client.bundle("com.microsoft.Word").vendor)
         #expect(Client.bundle("com.google.antigravity").vendor != Client.bundle("com.google.antigravity-ide").vendor)
         #expect(Client.bundle("dev.zed.Zed").vendor != Client.bundle("dev.zed.Zed-Preview").vendor)
+        #expect(Client.bundle("com.t3tools.t3code").vendor != Client.bundle("com.t3tools.t3code.dev").vendor)
     }
 
     @Test func anAllowedEntryWinsAndCountsFromTheEarliest() {
@@ -130,6 +145,16 @@ struct PaneTests {
         #expect(OtherAccess.askable(info: ["NSBluetoothAlwaysUsageDescription": ""], entitlements: [:]).contains(.bluetooth))
         #expect(OtherAccess.askable(info: [:], entitlements: ["com.apple.security.device.bluetooth": true]).contains(.bluetooth))
         #expect(OtherAccess.askable(info: ["NSSpeechRecognitionUsageDescription": ""], entitlements: [:]).contains(.speechRecognition))
+        let t3Code = OtherAccess.askable(
+            info: ["NSAppleEventsUsageDescription": "", "NSCameraUsageDescription": "",
+                   "NSMicrophoneUsageDescription": "", "NSCalendarsUsageDescription": "",
+                   "NSBluetoothAlwaysUsageDescription": "", "NSSpeechRecognitionUsageDescription": ""],
+            entitlements: ["com.apple.security.automation.apple-events": true,
+                           "com.apple.security.device.camera": true,
+                           "com.apple.security.device.audio-input": true])
+        #expect(t3Code == [.automation, .camera, .microphone, .files, .appManagement, .calendars,
+                           .otherAppsData, .systemFiles, .developerTools, .bluetooth, .speechRecognition,
+                           .remoteDesktop])
     }
 
     @Test func rowAllAccessSwitchReflectsRevocableAccessOnly() {
@@ -156,5 +181,13 @@ struct PaneTests {
         #expect(!Pane.hasRevocableAccess(
             .path("/usr/local/bin/tool"), entries: [.fullDiskAccess: Entry(access: .allowed)],
             isBlockedFromLocalNetwork: false, filterIsOn: true))
+        // Standalone CLIs support revoking Local Network via the filter, never TCC entries.
+        #expect(Pane.hasRevocableAccess(
+            .cli("cli:codex"), entries: [:], isBlockedFromLocalNetwork: false, filterIsOn: true))
+        #expect(!Pane.hasRevocableAccess(
+            .cli("cli:codex"), entries: [:], isBlockedFromLocalNetwork: true, filterIsOn: true))
+        #expect(!Pane.hasRevocableAccess(
+            .cli("cli:codex"), entries: [.fullDiskAccess: Entry(access: .allowed)],
+            isBlockedFromLocalNetwork: false, filterIsOn: false))
     }
 }

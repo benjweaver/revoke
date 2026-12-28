@@ -15,6 +15,7 @@ enum InternetHosts {
         "com.openai": ["openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com"],
         // Cursor.
         "com.todesktop.230313mzl4w4u92": ["cursor.sh", "cursor.com", "cursorapi.com", "cursor-cdn.com"],
+        "co.anysphere.cursor": ["cursor.sh", "cursor.com", "cursorapi.com", "cursor-cdn.com"],
         "com.deepseek": ["deepseek.com"],
     ]
 

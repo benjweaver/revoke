@@ -141,4 +141,18 @@ struct PermissionProfileTests {
             #expect(restored.profile(for: app.key).internetMinutes == 1)
         }
     }
+
+    @Test func standaloneCLISavesProfilesAndIgnoresAppQuit() throws {
+        try withSettings { settings, defaults in
+            let cli = Client.cli("cli:codex")
+            let choices = PermissionProfile(revokeOnSleepOrLock: true, limitMinutes: 15, localNetworkMinutes: 5)
+            settings.setProfile(choices, for: cli.key, now: start)
+            let restored = Settings(defaults: defaults)
+            #expect(restored.profiledClients.contains(cli))
+            #expect(restored.timeLimit(for: cli) == AccessLimit(minutes: 15, start: start))
+            #expect(restored.shouldRevoke(cli, on: .sleepOrLock))
+            #expect(restored.shouldRevoke(cli, on: .manual))
+            #expect(!restored.shouldRevoke(cli, on: .quit(vendor: "com.openai")))
+        }
+    }
 }

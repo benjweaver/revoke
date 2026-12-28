@@ -74,6 +74,8 @@ struct AccessRequestTests {
 
     @Test func onlyTakesAnAppThatLooksLikeABundleID() {
         #expect(request("revoke://request?access=local-network&app=com.example.agent")?.claimedApp == "com.example.agent")
+        #expect(request("revoke://request?access=local-network&app=cli:codex")?.claimedApp == "cli:codex")
+        #expect(request("revoke://request?access=local-network&app=cli:unknown")?.claimedApp == nil)
         #expect(request("revoke://request?access=local-network&app=%2Fusr%2Fbin%2Fcurl")?.claimedApp == nil)
         #expect(request("revoke://request?access=local-network&app=agent")?.claimedApp == nil)
         #expect(request("revoke://request?access=local-network&app=com.example.a%20b")?.claimedApp == nil)

@@ -27,11 +27,11 @@ enum Pane: CaseIterable, Identifiable {
     /// something a revocation does while nobody's looking.
     static let access = allCases.filter { $0 != .running && $0 != .internet }
 
-    /// Whether an app has any access switch on that Revoke can turn off.
+    /// Whether an app or CLI has any access switch on that Revoke can turn off.
     static func hasRevocableAccess(
         _ client: Client, entries: [Pane: Entry], isBlockedFromLocalNetwork: Bool, filterIsOn: Bool
     ) -> Bool {
-        guard client.bundleID != nil else { return false }
+        guard client.filterKey != nil else { return false }
         return access.contains { pane in
             if pane == .localNetwork {
                 // As the switch shows it: an app macOS has no Local Network entry for
@@ -39,7 +39,7 @@ enum Pane: CaseIterable, Identifiable {
                 return filterIsOn && !isBlockedFromLocalNetwork
                     && entries[.localNetwork].map { $0.access == .allowed } ?? true
             }
-            return entries[pane]?.access == .allowed
+            return client.bundleID != nil && entries[pane]?.access == .allowed
         }
     }
 
@@ -339,28 +339,51 @@ enum OtherAccess: CaseIterable, Identifiable {
     }
 }
 
-/// An app or tool as macOS's privacy lists record it.
+/// An app, known coding-agent CLI, or tool as macOS's privacy lists record it.
 enum Client: Hashable {
     /// An app, by bundle ID. `tccutil` can revoke these.
     case bundle(String)
-    /// A command-line tool without a bundle, by executable path. Only System
-    /// Settings can change these.
+    /// A known standalone coding-agent CLI, by its `cli:` identifier from `AgentCLI`.
+    /// Revoke watches, stops, and filters these, while `tccutil` stays bundle-only.
+    case cli(String)
+    /// A command-line tool without a bundle or known CLI entry, by executable path.
+    /// Only System Settings can change these.
     case path(String)
 
-    /// How settings store the client: paths start with a slash, bundle IDs never do.
+    /// How settings store the client: paths start with a slash, CLIs with `cli:`,
+    /// bundle IDs never do.
     init(key: String) {
-        self = key.hasPrefix("/") ? .path(key) : .bundle(key)
+        if key.hasPrefix("/") { self = .path(key) }
+        else if key.hasPrefix(AgentCLI.prefix) { self = .cli(key) }
+        else { self = .bundle(key) }
     }
 
     var key: String {
         switch self {
-        case .bundle(let id): id
+        case .bundle(let id), .cli(let id): id
         case .path(let path): path
         }
     }
 
     var bundleID: String? {
         if case .bundle(let id) = self { id } else { nil }
+    }
+
+    /// Identifier shared with the network filter, timers, profiles, and Stop App.
+    var filterKey: String? {
+        switch self {
+        case .bundle(let id), .cli(let id): id
+        case .path: nil
+        }
+    }
+
+    var isCLI: Bool {
+        if case .cli = self { true } else { false }
+    }
+
+    /// Built-in Internet host vendor override for standalone CLIs.
+    var internetVendor: String? {
+        if case .cli(let id) = self { AgentCLI.byID[id]?.internetVendor } else { nil }
     }
 
     /// One of Apple's own apps, by its bundle ID.
@@ -376,7 +399,7 @@ enum Client: Hashable {
     /// that app. Agent extensions run with the editor's own access, so the editor
     /// is the app to watch.
     static let watchedApps = [
-        "com.todesktop.230313mzl4w4u92",  // Cursor
+        "com.todesktop.230313mzl4w4u92", "co.anysphere.cursor",  // Cursor
         "com.microsoft.VSCode", "com.microsoft.VSCodeInsiders", "com.vscodium",
         "com.exafunction.windsurf",  // Windsurf, now Devin Desktop
         "dev.zed.Zed", "dev.zed.Zed-Preview", "dev.kiro.desktop",
@@ -388,20 +411,27 @@ enum Client: Hashable {
         // Agent apps.
         "com.github.githubapp",  // GitHub Copilot
         "com.conductor.app",
+        "ai.opencode.desktop",
+        "com.t3tools.t3code", "com.t3tools.t3code.dev",
     ]
-    /// Company prefixes and single apps, lowercased, for membership tests.
-    static let watchedVendors: Set<String> = (watchedPrefixes + watchedApps)
+    /// Company prefixes, single apps, and standalone CLIs, lowercased, for membership tests.
+    static let watchedVendors: Set<String> = (watchedPrefixes + watchedApps + AgentCLI.standaloneIDs)
         .reduce(into: []) { $0.insert($1.lowercased()) }
     /// The developer part of a bundle ID: "com.openai" for "com.openai.codex".
     /// The longest watched entry that is this ID, or a prefix of it, wins, so a
     /// helper belongs to its app and two apps that share a company don't share a
-    /// vendor unless that company is itself watched.
+    /// vendor unless that company is itself watched. Standalone CLIs are their own vendor.
     var vendor: String? {
-        bundleID.map { id in
+        switch self {
+        case .bundle(let id):
             let lowered = id.lowercased()
             let matches = Self.watchedVendors.filter { lowered == $0 || lowered.hasPrefix($0 + ".") }
             if let best = matches.max(by: { $0.count < $1.count }) { return best }
             return lowered.split(separator: ".").prefix(2).joined(separator: ".")
+        case .cli(let id):
+            return id.lowercased()
+        case .path:
+            return nil
         }
     }
 }

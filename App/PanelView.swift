@@ -184,8 +184,8 @@ struct PanelView: View {
     /// Everything that's on only for now, soonest to end first.
     private var allowanceList: [Allowance] {
         let now = model.clock
-        let local = model.allowances.localNetwork.map { Allowance(client: .bundle($0.key), pane: .localNetwork, until: $0.value) }
-        let internet = model.allowances.internet.map { Allowance(client: .bundle($0.key), pane: .internet, until: $0.value) }
+        let local = model.allowances.localNetwork.map { Allowance(client: Client(key: $0.key), pane: .localNetwork, until: $0.value) }
+        let internet = model.allowances.internet.map { Allowance(client: Client(key: $0.key), pane: .internet, until: $0.value) }
         return (local + internet).filter { $0.until > now }.sorted { ($0.until, $0.id) < ($1.until, $1.id) }
     }
 
@@ -323,16 +323,18 @@ struct PanelView: View {
     private func keyItems(watched: [Row], others: [Row]) -> [KeyItem] {
         var found: Set<KeyItem> = []
         for row in watched + others {
-            let isTool = row.client.bundleID == nil
+            let isPathTool = row.client.filterKey == nil
+            let isCLI = row.client.isCLI
             // The Revoke column's own dash and question mark.
-            if isTool {
+            if isPathTool {
                 found.insert(.notApplicable)
             } else if !model.snapshot.canReadTCC && !hasSomethingToRevoke(row) {
                 found.insert(.unknown)
             }
             for pane in Pane.allCases {
                 if (pane == .links && model.snapshot.links[row.client] == nil) || (pane == .internet && !filter.isOn)
-                    || ((pane == .running || pane == .other || pane == .internet) && isTool) {
+                    || ((pane == .running || pane == .other || pane == .internet) && isPathTool)
+                    || (pane == .other && isCLI) {
                     found.insert(.notApplicable)
                 } else if pane == .other {
                     continue
@@ -533,7 +535,8 @@ struct PanelView: View {
         guard pane != .other, model.snapshot.canRead(pane), pane != .internet || filter.isOn else { return nil }
         let rows = watched.filter { row in
             if pane == .links { return model.snapshot.links[row.client] != nil }
-            return pane == .localNetwork || row.client.bundleID != nil
+            if pane == .running || pane == .localNetwork || pane == .internet { return row.client.filterKey != nil }
+            return row.client.bundleID != nil
         }
         return rows.isEmpty ? nil : (rows.filter { $0.isAllowed(pane) }.count, rows.count)
     }
@@ -598,7 +601,7 @@ struct PanelView: View {
     /// Also available when the four privacy columns are unreadable.
     @ViewBuilder
     private func reviewAccess(_ row: Row) -> some View {
-        if let id = row.client.bundleID {
+        if let id = row.client.filterKey {
             Button("Permission Profile…") {
                 openSettings()
                 if model.profileTarget == nil { model.profileTarget = ProfileTarget(id: id) }
@@ -674,8 +677,10 @@ struct PanelView: View {
             dash(pane.title, tip: "Nothing opens \(row.name) with a link or a file.")
         } else if pane == .internet && !filter.isOn {
             dash(pane.title, tip: "Install Revoke's network filter in Settings to keep an app to its model's hosts.")
-        } else if (pane == .running || pane == .other || pane == .internet) && row.client.bundleID == nil {
+        } else if (pane == .running || pane == .other || pane == .internet) && row.client.filterKey == nil {
             dash(pane.title, tip: "Only System Settings can change command-line tools listed by path.")
+        } else if pane == .other && row.client.isCLI {
+            dash(pane.title, tip: "Only System Settings can change privacy permissions for command-line tools.")
         } else if pane == .other {
             otherMenu(row)
         } else if !model.snapshot.canRead(pane) {
@@ -704,7 +709,11 @@ struct PanelView: View {
             unknown(pane.title)
         } else {
             let isOn = watched.contains { row in
-                (pane == .localNetwork || row.client.bundleID != nil) && row.isAllowed(pane)
+                let applies = switch pane {
+                case .running, .localNetwork, .internet: row.client.filterKey != nil
+                default: row.client.bundleID != nil
+                }
+                return applies && row.isAllowed(pane)
             }
             let count = watchedCount(watched, pane)
             let isMixed = count.map { $0.on > 0 && $0.on < $0.total } ?? false
@@ -740,14 +749,14 @@ struct PanelView: View {
     /// leave ordinary internet access alone.
     private func hasSomethingToRevoke(_ row: Row) -> Bool {
         row.hasAccess(filterIsOn: filter.isOn)
-            || (settings.limitsInternetOnRevoke(row.client.key) || row.internetUntil != nil) && filter.isOn && row.client.bundleID != nil
+            || (settings.limitsInternetOnRevoke(row.client.key) || row.internetUntil != nil) && filter.isOn && row.client.filterKey != nil
                 && !model.isMissing(row.client) && row.isAllowed(.internet)
     }
 
     @ViewBuilder
     private func rowAllAccessCell(_ row: Row) -> some View {
         let isOn = hasSomethingToRevoke(row)
-        if row.client.bundleID == nil {
+        if row.client.filterKey == nil {
             dash("Revoke", tip: "Only System Settings can change command-line tools listed by path.")
         } else if !isOn && !model.snapshot.canReadTCC {
             unknown("Access")
@@ -867,9 +876,13 @@ struct PanelView: View {
             }
         }
         if pane == .running {
-            return row.isRunning
-                ? "\(row.name) is running. Switch off to stop it, its helpers, and everything they started, such as an agent's shells and tools."
-                : "\(row.name) isn't running. Switch on to open it."
+            if row.isRunning {
+                return "\(row.name) is running. Switch off to stop it, its helpers, and everything they started, such as an agent's shells and tools."
+            }
+            if !AppInfo.hasAppBundle(row.client) {
+                return "\(row.name) isn't running. Start it from your terminal or T3 Code."
+            }
+            return "\(row.name) isn't running. Switch on to open it."
         }
         if pane == .internet {
             let hosts = model.internetHosts(for: row.client)

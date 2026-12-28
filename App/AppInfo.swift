@@ -9,6 +9,7 @@ enum AppInfo {
         let name: String
         let icon: NSImage
         let isInstalled: Bool
+        let cliPath: String?
     }
 
     private static var cache: [Client: Info] = [:]
@@ -33,6 +34,7 @@ enum AppInfo {
         "com.openai.sky.CUAService": "ChatGPT's computer use agent",
         // The bundle ID is a ToDesktop id, and the agent runs as the editor.
         "com.todesktop.230313mzl4w4u92": "Includes Cursor's agent",
+        "co.anysphere.cursor": "Includes Cursor's agent",
         "com.google.antigravity": "Google's coding agent",
         "com.google.antigravity-ide": "Google's coding agent",
         "com.deepseek.dsh": "DeepSeek's coding agent",
@@ -41,6 +43,9 @@ enum AppInfo {
         "com.tencent.codebuddycn": "Tencent's coding agent",
         "ai.factory.desktop": "Factory's coding agent",
         "com.electron.factory": "Factory's coding agent",
+        "ai.opencode.desktop": "OpenCode's coding agent",
+        "com.t3tools.t3code": "Runs coding agents",
+        "com.t3tools.t3code.dev": "Runs coding agents",
     ]
 
     /// Apps that register links for a watched app, by the bundle ID of the app whose row
@@ -52,8 +57,8 @@ enum AppInfo {
 
     /// Watched apps known to register links, looked for even when they aren't in any
     /// privacy list or running. DeepSeek's is dsh://; Cursor's is cursor://;
-    /// Antigravity's is antigravity://. The editors are here too, for vscode:// and
-    /// the rest, even though their source-file claims are not links.
+    /// Antigravity's is antigravity://; T3 Code's is t3code://. The editors are here too,
+    /// for vscode:// and the rest, even though their source-file claims are not links.
     static let knownLinkApps = [
         "com.anthropic.claudefordesktop", "com.openai.codex", "com.openai.chat",
         "com.anysphere.sand",  // Grok Bot: grokbot:// and sand://
@@ -86,7 +91,8 @@ enum AppInfo {
     /// The access Revoke can't see that the app can ask for, from its Info.plist and
     /// entitlements, read again only when the app changes.
     static func otherAccess(_ client: Client) -> [OtherAccess] {
-        guard let id = client.bundleID, let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else {
+        guard let id = client.bundleID else { return [] }
+        guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) else {
             return OtherAccess.allCases
         }
         let plist = app.appendingPathComponent("Contents/Info.plist")
@@ -108,9 +114,19 @@ enum AppInfo {
     }
 
     static func name(_ client: Client) -> String { info(client).name }
-    static func role(_ client: Client) -> String? { client.bundleID.flatMap { roles[$0] } }
+    static func role(_ client: Client) -> String? {
+        switch client {
+        case .bundle(let id): roles[id]
+        case .cli(let id): AgentCLI.byID[id]?.role
+        case .path: nil
+        }
+    }
     static func icon(_ client: Client) -> NSImage { info(client).icon }
     static func isInstalled(_ client: Client) -> Bool { info(client).isInstalled }
+    static func hasAppBundle(_ client: Client) -> Bool {
+        client.bundleID.flatMap { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) } != nil
+    }
+    static func installedCLIPath(_ client: Client) -> String? { info(client).cliPath }
 
     /// Apps come and go while Revoke runs, so the panel looks again each time it opens.
     static func forget() { cache.removeAll() }
@@ -125,13 +141,23 @@ enum AppInfo {
                 // Finder's name, minus ".app" when Finder shows extensions.
                 var name = FileManager.default.displayName(atPath: url.path)
                 if name.hasSuffix(".app") { name.removeLast(4) }
-                result = Info(name: names[id] ?? name, icon: workspace.icon(forFile: url.path), isInstalled: true)
+                result = Info(name: names[id] ?? name, icon: workspace.icon(forFile: url.path),
+                              isInstalled: true, cliPath: nil)
+            } else if let cliPath = AgentCLI.installedPath(for: id) {
+                result = Info(name: names[id] ?? AgentCLI.byID[id]?.name ?? id,
+                              icon: workspace.icon(forFile: cliPath), isInstalled: true, cliPath: cliPath)
             } else {
-                result = Info(name: names[id] ?? id, icon: workspace.icon(for: .applicationBundle), isInstalled: false)
+                result = Info(name: names[id] ?? AgentCLI.byID[id]?.name ?? id,
+                              icon: workspace.icon(for: .applicationBundle), isInstalled: false, cliPath: nil)
             }
+        case .cli(let id):
+            let cliPath = AgentCLI.installedPath(for: id)
+            let icon = cliPath.map(workspace.icon(forFile:)) ?? workspace.icon(for: .unixExecutable)
+            result = Info(name: AgentCLI.byID[id]?.name ?? id, icon: icon,
+                          isInstalled: cliPath != nil, cliPath: cliPath)
         case .path(let path):
             result = Info(name: (path as NSString).lastPathComponent, icon: workspace.icon(forFile: path),
-                          isInstalled: FileManager.default.fileExists(atPath: path))
+                          isInstalled: FileManager.default.fileExists(atPath: path), cliPath: nil)
         }
         cache[client] = result
         return result
