@@ -5,7 +5,18 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). Each release's notes on GitHub come
 from its section below.
 
-## [Unreleased]
+## [1.9.0] - 2026-12-28
+
+### Added
+
+- T3 Code (`com.t3tools.t3code` and `com.t3tools.t3code.dev`), OpenCode Desktop
+  (`ai.opencode.desktop`), and Cursor's Anysphere bundle ID (`co.anysphere.cursor`)
+  are watched by default, including helpers and `t3code://` and `t3code-dev://` links.
+- Full standalone CLI watching, Running / Stop App, profiles, timers, access requests,
+  and network filtering for T3 Code and its provider CLIs: `t3`, `claude`, `codex`,
+  `agy`, `cursor-agent`, `grok`, `copilot`, `kiro-cli`, `opencode`, `pi`, `muse`,
+  `fx`, `devin`, `gemini`, and `droid`, plus T3 Code's managed tools under
+  `~/.t3/tools/` (including ACP Registry agents and `cloudflared`).
 
 ## [1.8.1] - 2026-12-24
 
@@ -389,6 +400,7 @@ from its section below.
   deleted or replaced.
 - Apps from Anthropic and OpenAI are watched by default.
 
+[1.9.0]: https://github.com/benjweaver/revoke/releases/tag/v1.9.0
 [1.8.1]: https://github.com/benjweaver/revoke/releases/tag/v1.8.1
 [1.8.0]: https://github.com/benjweaver/revoke/releases/tag/v1.8.0
 [1.7.1]: https://github.com/benjweaver/revoke/releases/tag/v1.7.1
