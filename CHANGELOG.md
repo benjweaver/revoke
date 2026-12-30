@@ -5,7 +5,7 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). Each release's notes on GitHub come
 from its section below.
 
-## [Unreleased]
+## [1.10.0] - 2026-12-29
 
 ### Added
 
@@ -462,6 +462,7 @@ from its section below.
   deleted or replaced.
 - Apps from Anthropic and OpenAI are watched by default.
 
+[1.10.0]: https://github.com/benjweaver/revoke/releases/tag/v1.10.0
 [1.9.0]: https://github.com/benjweaver/revoke/releases/tag/v1.9.0
 [1.8.1]: https://github.com/benjweaver/revoke/releases/tag/v1.8.1
 [1.8.0]: https://github.com/benjweaver/revoke/releases/tag/v1.8.0
