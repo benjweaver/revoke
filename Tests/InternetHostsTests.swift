@@ -44,7 +44,8 @@ struct InternetHostsTests {
             "co.anysphere.cursor": ["api2.cursor.sh", "cursor.com", "marketplace.cursorapi.com"],
             "com.deepseek": ["api.deepseek.com", "chat.deepseek.com"],
         ]
-        #expect(Set(needed.keys) == Set(InternetHosts.builtIn.keys))
+        #expect(Set(needed.keys) == Set(InternetHosts.providers.keys))
+        #expect(Set(needed.keys).union(InternetHosts.hubs.keys) == Set(InternetHosts.builtIn.keys))
         for (vendor, hosts) in needed {
             let allowed = InternetHosts.builtIn[vendor] ?? []
             for host in hosts { #expect(InternetHosts.matches(host, allowed), "\(vendor) \(host)") }
@@ -60,6 +61,51 @@ struct InternetHostsTests {
         #expect(AgentCLI.byID["cli:cursor-agent"]?.internetVendor == "com.todesktop.230313mzl4w4u92")
         #expect(InternetHosts.builtIn[AgentCLI.byID["cli:codex"]?.internetVendor ?? ""]?.contains("openai.com") == true)
         #expect(InternetHosts.builtIn[AgentCLI.byID["cli:cursor-agent"]?.internetVendor ?? ""]?.contains("cursor.sh") == true)
+    }
+
+    /// T3 Code runs other developers' agents, and every connection one makes is T3
+    /// Code's too. Limited, it keeps its own hosts (as named in T3 Code 0.1.18's bundle
+    /// and its runtime file) and each provider's, so its agents still reach a model.
+    @Test func anAppThatRunsOtherAgentsKeepsEveryProvider() throws {
+        for id in ["com.t3tools.t3code", "com.t3tools.t3code.dev"] {
+            let vendor = try #require(Client.bundle(id).vendor)
+            let allowed = try #require(InternetHosts.builtIn[vendor])
+            for host in ["app.t3.codes", "relay.t3.codes", "clerk.t3.codes", "prod-377ee58b0b8af647.t3coderelay.com",
+                         "api.anthropic.com", "chatgpt.com", "api2.cursor.sh", "api.deepseek.com"] {
+                #expect(InternetHosts.matches(host, allowed), "\(id) \(host)")
+            }
+            // Not the rest of the internet, and not a tunnel to anywhere.
+            for host in ["example.org", "github.com", "pastebin.com", "region1.v2.argotunnel.com", "h2.cftunnel.com",
+                         "t3.codes.example.org"] {
+                #expect(!InternetHosts.matches(host, allowed), "\(id) \(host)")
+            }
+        }
+        // A provider's own list doesn't grow: Claude still can't reach OpenAI.
+        #expect(InternetHosts.builtIn["com.anthropic"] == InternetHosts.providers["com.anthropic"])
+    }
+
+    /// The filter lets a connection go where every limited app behind it may. Claude
+    /// Code run by T3 Code is both, so limiting both keeps it to Anthropic.
+    @Test func limitingTheAgentAsWellKeepsItToItsOwnProvider() throws {
+        let suite = "org.example.revoke.tests." + UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let control = ControlService(defaults: defaults)
+        let t3 = "com.t3tools.t3code", claude = "com.anthropic.claude-code"
+        let chain: Set<String> = [claude, t3, "com.apple.zsh"]
+        control.limitInternet([t3], hosts: InternetHosts.builtIn[t3] ?? []) { _ in }
+        var allowed = try #require(control.internetHosts(for: chain))
+        #expect(InternetHosts.matches("api.anthropic.com", allowed))
+        #expect(InternetHosts.matches("api.openai.com", allowed))
+        #expect(!InternetHosts.matches("example.org", allowed))
+        control.limitInternet([claude], hosts: InternetHosts.builtIn["com.anthropic"] ?? []) { _ in }
+        allowed = try #require(control.internetHosts(for: chain))
+        #expect(InternetHosts.matches("api.anthropic.com", allowed))
+        #expect(!InternetHosts.matches("api.openai.com", allowed))
+        #expect(!InternetHosts.matches("app.t3.codes", allowed))
+        // T3 Code's own connections, with no agent behind them, keep T3 Code's list.
+        allowed = try #require(control.internetHosts(for: [t3]))
+        #expect(InternetHosts.matches("relay.t3.codes", allowed))
     }
 
     @Test func readsTheServerNameFromATLSHello() {

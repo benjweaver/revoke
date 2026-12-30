@@ -32,9 +32,15 @@ enum AppInfo {
         skydive: "Part of ChatGPT",
         // A background app of its own, which macOS also calls ChatGPT Computer Use.
         "com.openai.sky.CUAService": "ChatGPT's computer use agent",
+        // Inside Grok Bot, with a bundle ID that isn't under Grok Bot's.
+        "co.anysphere.grok-bot-computer-use": "Grok Bot's computer use agent",
+        // Inside Devin Desktop and the Devin CLI.
+        "ai.cognition.computer-use": "Devin's computer use agent",
         // The bundle ID is a ToDesktop id, and the agent runs as the editor.
         "com.todesktop.230313mzl4w4u92": "Includes Cursor's agent",
         "co.anysphere.cursor": "Includes Cursor's agent",
+        // Starts at login and stays in the menu bar; the CLI itself is Kiro CLI's row.
+        "com.amazon.codewhisperer": "Kiro CLI's background app",
         "com.google.antigravity": "Google's coding agent",
         "com.google.antigravity-ide": "Google's coding agent",
         "com.deepseek.dsh": "DeepSeek's coding agent",

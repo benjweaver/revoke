@@ -69,9 +69,9 @@ struct PermissionProfileView: View {
             return "These three rules are paused until you watch this app in Settings."
         }
         if client.isCLI {
-            return "Time limit and sleep or screen lock apply to this CLI; quit applies to desktop apps. A new time limit starts when you save. Revoke must be running."
+            return "Quit applies when this CLI stops running, which Revoke notices within a few seconds. A new time limit starts when you save. Revoke must be running."
         }
-        return "Quit applies when the last watched app from this developer quits. A new time limit starts when you save. Revoke must be running."
+        return "Quit applies when the last watched app from this developer quits, or, with none open, when its last CLI or background service stops running. A new time limit starts when you save. Revoke must be running."
     }
 
     private func section(_ title: String, note: String, @ViewBuilder rows: () -> some View) -> some View {

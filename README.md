@@ -66,6 +66,13 @@ app, and leaves the other switches as they are. To stop one app, switch its Runn
 or right-click it and choose **Stop App**: handy for an app, or a helper it left
 behind, running with no window to close.
 
+An agent can also run with no app open at all. T3 Code can set itself up to run in the
+background: macOS starts its server when you log in and starts it again whenever it
+stops, with T3 Code closed. Revoke shows that as T3 Code running, and stopping T3 Code
+also takes that service out of `launchd`, which would otherwise have it back within
+seconds. It returns the next time you log in, or when T3 Code sets it up again; to
+remove it for good, run `t3 service uninstall`.
+
 Below the watched apps, the panel lists apps you don't watch that have Device Control,
 Screen Recording, or Input Monitoring. Right-click one to watch it, or to
 hide it from that list; hidden apps are listed in Settings, where you can show them
@@ -76,7 +83,9 @@ deleted or replaced.
 It can also revoke automatically, if you turn these on in Settings:
 
 - **when a watched app quits.** Revoke waits for the last open watched
-  app from the developer to quit, then checks each app’s quit setting separately.
+  app from the developer to quit, then checks each app’s quit setting separately. A CLI
+  or a background service has no quit for macOS to report, so Revoke counts it as
+  quitting when it stops running, which it notices within a few seconds.
 - **after a time limit**, from 15 minutes to 4 hours after access was switched on.
 - **when the Mac sleeps or the screen locks.**
 
@@ -84,12 +93,35 @@ These switch Links off too, for link schemes. File types are left as they are, b
 macOS asks you to confirm each one and nobody may be there to answer. Apps keep running.
 
 Claude, ChatGPT, Cursor, Google Antigravity (and Antigravity IDE), DeepSeek Harness,
-and the other coding agents and editors Revoke knows are watched by default: Grok Bot,
-VS Code, VS Code Insiders, VSCodium, Windsurf (now Devin Desktop), Zed and Zed Preview,
-Kiro, Trae and Trae CN, Void, CodeBuddy, Factory, the GitHub Copilot app, Conductor, OpenCode,
+and the other coding agents and editors Revoke knows are watched by default: Grok Bot
+(and Grok Bot Computer Use, the helper it controls the Mac through),
+VS Code, VS Code Insiders, VSCodium, Windsurf (now Devin Desktop, with its Devin
+Computer Use helper), Zed and Zed Preview, Kiro and the Kiro CLI app, Trae and Trae CN,
+Void, CodeBuddy, Factory, the GitHub Copilot app, Conductor, OpenCode,
 and T3 Code. Revoke also watches standalone coding-agent CLIs when run outside an app:
 `t3`, `claude`, `codex`, `agy`, `cursor-agent`, `grok`, `copilot`, `kiro-cli`,
-`opencode`, `pi`, `muse`, `fx`, `devin`, `gemini`, and `droid`.
+`opencode`, `pi`, `muse`, `fx`, `devin`, `gemini`, and `droid`, and the other agents
+in the [ACP Registry](https://agentclientprotocol.com), which T3 Code can install:
+Amp, Auggie, Autohand Code, Bob, Cline, CodeBuddy Code, Cortex Code, Corust Agent,
+crow-cli, DeepAgents, DimCode, Dirac, fast-agent, GitLab Duo, GLM Agent, goose, Harn,
+Junie, Kilo, Kimchi, Kimi Code, MiniMax Code, Minion Code, Mistral Vibe, Nova, Poolside,
+Qoder CLI, Qwen Code, siGit Code, Stakpak, and VT Code. A CLI gets a row once it's
+installed or running. Revoke looks for them every few seconds, since macOS only says
+when apps start.
+
+Revoke tells a CLI by its developer's signature where the release has one, and
+otherwise by where its installer, npm, uv, or pipx puts it, or by its name in the usual
+bin folders. A name another tool already uses isn't enough: Homebrew's `goose` runs
+database migrations and its `amp` is a text editor, so those two, and Bob, Cortex Code,
+Dirac, GitLab Duo, Harn, Kimchi, MiniMax Code, Nova, and Poolside, are only recognized
+by signature or folder.
+Installed some other way, they're still covered when T3 Code or another watched app
+runs them, and not when you start them yourself.
+
+T3 Code's background service, its tunnel, and the agents it installs from the registry
+(in `~/.t3/tools/`) count as T3 Code; a copy of a CLI above that T3 Code installed
+counts as that CLI too. An editor's remote tunnel (`code tunnel service install`),
+which macOS runs with the editor closed, counts as the editor.
 Any other app can be added in Settings. On macOS, OpenAI's are ChatGPT, which is the
 Codex app renamed (it keeps Codex's bundle ID and `codex://` links, and bundles the
 Codex CLI), and Codex Computer Use, a background app of its own that macOS also calls
@@ -196,7 +228,9 @@ malware could give itself screen recording. So:
   or moved to another Space, so Revoke acts when the app quits instead.
 - **Stopping an app reaches what it started, while they're still its children.** A
   process an app started and then left behind, which macOS hands to `launchd`, can't
-  be traced back to the app, by Revoke or anyone else.
+  be traced back to the app, by Revoke or anyone else. A job `launchd` itself runs is
+  different: Revoke finds it when its program is inside the app or is a CLI it knows,
+  as T3 Code's background service is, and stops it by taking it out of `launchd`.
 - **Links only cover what goes through macOS's link and file handling.** A process
   already running as you can start an app directly, with `open -a Claude` or by
   running its binary, and pass it whatever it likes. Revoke is about what reaches the
@@ -259,6 +293,16 @@ when access is revoked** in Settings.
   `claudeusercontent.com`),
   OpenAI, Cursor, and DeepSeek, subdomains included. Other apps start with none, so
   add their model's hosts in Settings first.
+- **T3 Code** has no model of its own: it runs other developers' agents, and each
+  connection one of them makes counts as T3 Code's too. Limited, T3 Code keeps its own
+  hosts (`t3.codes`, `t3coderelay.com`) and every provider's above, so the agents it
+  runs still reach a model and nothing else. To keep Claude Code to Anthropic alone
+  while T3 Code runs it, limit Claude Code's row as well: a connection may only go
+  where every limited app behind it may. An agent whose provider isn't built in, such
+  as Gemini, needs its hosts added in Settings. T3 Code's remote access runs through a
+  Cloudflare tunnel, whose hosts aren't built in, since they'd let anything T3 Code
+  runs open a tunnel of its own: remote access stops while T3 Code is limited. So do
+T3 Code's own fetches from GitHub (`raw.githubusercontent.com`).
 - **Hosts you add** in Settings apply to every limited app, and take effect the next
   time you switch an app's Internet off.
 - **What stops working** is everything else the app does online: web search, `git
@@ -453,6 +497,14 @@ need signing:
 xcodegen generate
 xcodebuild test -project Revoke.xcodeproj -scheme Revoke CODE_SIGNING_ALLOWED=NO
 ```
+
+`Scripts/coverage-check.sh` checks Revoke's lists against the Mac it runs on, with
+the app's own rules: agents in the ACP Registry T3 Code last fetched that have no row,
+helper apps inside a watched app whose bundle ID isn't under the app's, programs inside
+one that can set themselves up as `launchd` jobs without being tied to the app, and the
+`launchd` jobs installed now. Run it after T3 Code, an editor, or an agent app updates,
+or give it a downloaded app's path. It only reads, and names the list to add each
+finding to.
 
 Every revocation, every connection the filter drops, and every link Revoke stands in
 for is logged:

@@ -153,6 +153,11 @@ struct PermissionProfileTests {
             #expect(restored.shouldRevoke(cli, on: .sleepOrLock))
             #expect(restored.shouldRevoke(cli, on: .manual))
             #expect(!restored.shouldRevoke(cli, on: .quit(vendor: "com.openai")))
+            // Its own stopping is its quit, when the profile or Settings says to act on it.
+            #expect(!restored.shouldRevoke(cli, on: .quit(vendor: "cli:codex")))
+            restored.revokeOnQuit = true
+            #expect(restored.shouldRevoke(cli, on: .quit(vendor: "cli:codex")))
+            #expect(!restored.shouldRevoke(.cli("cli:gemini"), on: .quit(vendor: "cli:codex")))
         }
     }
 }

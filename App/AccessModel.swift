@@ -117,6 +117,14 @@ final class AccessModel: ObservableObject {
     private var runningApps: AnyCancellable?
     /// Watched apps with something running, by bundle ID, for Stop App.
     @Published private(set) var stoppableIDs = Set<String>()
+    /// Known CLIs with something running, by bundle ID or `cli:` key, in an app or not.
+    /// macOS only reports apps, so this is how Revoke knows `claude` is running in a
+    /// terminal, or T3 Code's background service with T3 Code closed.
+    @Published private(set) var runningCLIIDs = Set<String>()
+    /// Looks for those while the panel is closed too.
+    private var cliTimer: Timer?
+    private var isLookingForCLIs = false
+    private static let cliInterval: TimeInterval = 5
     /// Checks that apps haven't taken their links back from Revoke.
     private var linkTimer: Timer?
     /// Whether keepLinksBlocked has looked once since launch. Links an app took while
@@ -156,6 +164,15 @@ final class AccessModel: ObservableObject {
         }
         RunLoop.main.add(timer, forMode: .common)
         linkTimer = timer
+        // A CLI or a background service starts without telling anyone, so look every
+        // few seconds: the lock opens for it and its time limit starts counting, panel
+        // open or not.
+        let cliTimer = Timer(timeInterval: Self.cliInterval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.lookForCLIs() }
+        }
+        cliTimer.tolerance = 1
+        RunLoop.main.add(cliTimer, forMode: .common)
+        self.cliTimer = cliTimer
         Self.adoptLinks(settings: settings)
         refresh()
         refreshRunning()
@@ -176,7 +193,7 @@ final class AccessModel: ObservableObject {
         // Skydive can need its own network rules before it asks for screen access.
         let skydive = Client.bundle(AppInfo.skydive)
         if next.entries[skydive] == nil, AppInfo.isInstalled(skydive) { next.entries[skydive] = [:] }
-        for cli in AgentCLI.all {
+        for cli in AgentCLI.listed {
             let client = Client(key: cli.id)
             if next.entries[client] == nil, AppInfo.isInstalled(client) { next.entries[client] = [:] }
         }
@@ -200,9 +217,50 @@ final class AccessModel: ObservableObject {
     /// Looks for the watched apps and CLIs that have something running, for Stop App. That takes
     /// a look at every process, so it's done when the panel opens rather than each refresh.
     func refreshRunning() {
-        let stoppable = Set(Processes.pids(of: watchedFilterKeys).keys)
+        let processes = Processes.listing()
+        let stoppable = Set(processes.pids(of: watchedFilterKeys).keys)
         if stoppable != stoppableIDs { stoppableIDs = stoppable }
+        noteRunningCLIs(processes.runningCLIs)
         noteRunning(stoppable)
+    }
+
+    /// Looks for known CLIs running, off the main thread, since nothing announces them.
+    private func lookForCLIs() {
+        guard !isLookingForCLIs else { return }
+        isLookingForCLIs = true
+        Task.detached(priority: .utility) { [weak self] in
+            let running = Processes.listing().runningCLIs
+            await MainActor.run {
+                guard let self else { return }
+                self.isLookingForCLIs = false
+                self.noteRunningCLIs(running)
+            }
+        }
+    }
+
+    private func noteRunningCLIs(_ running: Set<String>) {
+        let ended = runningCLIIDs.subtracting(running)
+        if running != runningCLIIDs { runningCLIIDs = running }
+        let isWatched = { [settings] (id: String) in settings.isWatched(Client(key: id)) }
+        noteRunning(running.filter(isWatched))
+        cliDidStop(ended.filter(isWatched), running: running.filter(isWatched))
+    }
+
+    /// A known CLI or background service stopped running, which nothing announces the
+    /// way macOS announces an app quitting. It counts as its developer quitting, as in
+    /// `appDidQuit`, once none of that developer's CLIs are running and none of their
+    /// apps are open.
+    private func cliDidStop(_ ended: Set<String>, running: Set<String>) {
+        guard !ended.isEmpty else { return }
+        let open = Set(NSWorkspace.shared.runningApplications.compactMap { app -> String? in
+            guard app.activationPolicy == .regular, let id = app.bundleIdentifier else { return nil }
+            let client = Client.bundle(id)
+            return settings.isWatched(client) ? client.vendor : nil
+        })
+        for stop in Client.vendorsThatStopped(ended: ended, running: running, openAppVendors: open) {
+            revokeWatched(trigger: .quit(vendor: stop.vendor),
+                          reason: "\(AppInfo.name(Client(key: stop.id))) stopped running")
+        }
     }
 
     /// Each app's links: the ones other apps can open it with, and the ones Revoke
@@ -339,9 +397,12 @@ final class AccessModel: ObservableObject {
         !runningNames.isEmpty || !settings.lockFollowsRunningOnly && !exposedNames.isEmpty
     }
 
-    /// Watched apps and standalone CLIs that are running now, helpers counted as their app.
+    /// Watched apps and known CLIs that are running now, helpers counted as their app.
+    /// A CLI counts however it was started, including the two that share a row with an
+    /// app: Claude Code run as `claude`, and T3 Code run as `t3` or as its background
+    /// service. Other leftovers of a closed app, such as its updater, don't.
     var runningNames: [String] {
-        runningAppIDs.union(stoppableIDs.filter { $0.hasPrefix(AgentCLI.prefix) })
+        runningAppIDs.union(runningCLIIDs)
             .filter { settings.isWatched(Client(key: $0)) }
             .map { AppInfo.name(Client(key: $0)) }
     }
@@ -354,7 +415,7 @@ final class AccessModel: ObservableObject {
 
     /// Whether the app or CLI is running now, for the dot under its icon in the panel.
     func isRunning(_ client: Client) -> Bool {
-        client.filterKey.map { runningIDs.contains($0) || stoppableIDs.contains($0) } ?? false
+        client.filterKey.map { runningIDs.contains($0) || stoppableIDs.contains($0) || runningCLIIDs.contains($0) } ?? false
     }
 
     /// Watched apps with the local network or the whole internet on only for now.

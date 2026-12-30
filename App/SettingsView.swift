@@ -67,7 +67,7 @@ struct SettingsView: View {
 
             Section {
                 Toggle("When a watched app quits", isOn: $settings.revokeOnQuit)
-                    .tip("When the last open app from a developer quits, revoke access for that developer’s watched apps unless their profiles opt out.")
+                    .tip("When the last open app from a developer quits, or a watched CLI or background service stops running, revoke access for that developer’s watched apps unless their profiles opt out.")
                 Toggle("After a time limit", isOn: $settings.revokeAfterLimit)
                     .tip("Revoke a watched app's access once it has had it for the time limit below.")
                 Picker("Time limit", selection: $settings.limitMinutes) {
@@ -80,7 +80,7 @@ struct SettingsView: View {
             } header: {
                 Text("Revoke automatically")
             } footer: {
-                Text("These defaults apply to watched apps unless you customize their profiles below. Quit waits for the last watched app from the same developer to close. Automatic revocation also switches Links off and leaves apps running.")
+                Text("These defaults apply to watched apps unless you customize their profiles below. Quit waits for the last watched app from the same developer to close. With none open, it applies when the developer’s last CLI or background service stops running. Automatic revocation also switches Links off and leaves apps running.")
                     .foregroundStyle(.secondary)
             }
 

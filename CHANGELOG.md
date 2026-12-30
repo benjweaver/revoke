@@ -5,6 +5,68 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). Each release's notes on GitHub come
 from its section below.
 
+## [Unreleased]
+
+### Added
+
+- Revoke looks for the coding-agent CLIs it knows every few seconds, not only while
+  the panel is open, so the menu bar lock opens and a time limit starts counting when
+  one starts with no app behind it.
+- Grok Bot Computer Use (`co.anysphere.grok-bot-computer-use`), the helper Grok Bot
+  controls the Mac through, is watched by default and revoked with Grok Bot. Its
+  bundle ID isn't under Grok Bot's, so it used to be listed among the apps you don't
+  watch.
+- A copy of a CLI that T3 Code installed from the ACP Registry, under
+  `~/.t3/tools/`, counts as that CLI as well as T3 Code: Claude Code, Codex, Cursor,
+  Grok, GitHub Copilot, Kiro, OpenCode, Pi, Muse Code, Devin, Gemini, and Factory
+  Droid. Blocking Gemini CLI now blocks the copy T3 Code runs too.
+- The registry's other 31 agents are watched as CLIs of their own: Amp, Auggie,
+  Autohand Code, Bob, Cline, CodeBuddy Code, Cortex Code, Corust Agent, crow-cli,
+  DeepAgents, DimCode, Dirac, fast-agent, GitLab Duo, GLM Agent, goose, Harn, Junie,
+  Kilo, Kimchi, Kimi Code, MiniMax Code, Minion Code, Mistral Vibe, Nova, Poolside,
+  Qoder CLI, Qwen Code, siGit Code, Stakpak, and VT Code. Each is recognized by its
+  developer's signature where its release has one, and otherwise by where it's
+  installed or by a name no other tool uses.
+- Revoke on quit applies to CLIs and background services, which have no quit for macOS
+  to report: when the last one from a developer stops running and none of that
+  developer's apps is open.
+- Limiting T3 Code's internet keeps the agents it runs working. T3 Code has no model
+  of its own, so its built-in hosts are its own (`t3.codes`, `t3coderelay.com`) and
+  every built-in provider's. Limit an agent's own row too to keep it to one provider.
+- The Kiro CLI app (`com.amazon.codewhisperer`), which starts at login, and Devin
+  Computer Use (`ai.cognition.computer-use`), the helper inside Devin Desktop and the
+  Devin CLI, are watched by default.
+- An editor's remote tunnel set up as a service (`code tunnel service install`), which
+  `launchd` runs with the editor closed, counts as the editor for the network filter
+  and the menu bar lock: VS Code, VS Code Insiders, VSCodium, Cursor, and Void.
+- `Scripts/coverage-check.sh` checks Revoke's lists against the Mac it runs on: registry
+  agents with no row, helper apps with a bundle ID outside their app's, and programs
+  that can run as `launchd` jobs without being tied to their app.
+
+### Fixed
+
+- A Devin CLI or Grok CLI installed with its developer's own installer wasn't
+  recognized: Devin's lives in `~/.local/share/devin` and Grok's in `~/.grok/bin`,
+  neither of which Revoke looked in. Factory's `droid` from Homebrew or npm, GitHub
+  Copilot's and Grok's npm packages, and Kiro CLI run from its app weren't either.
+  These are now recognized by their developers' signatures as well.
+- Void wasn't watched: its bundle ID is `com.void`, not `com.voideditor.Void`.
+- Stopping T3 Code left its background service running: `launchd` keeps that service
+  alive, and started it again a few seconds after Revoke stopped it. Stop App and Stop
+  All Apps now take such a job out of `launchd` as well. It comes back when you next
+  log in or when the app sets it up again.
+- The menu bar lock and the panel's status didn't count T3 Code's background service,
+  or Claude Code started as `claude` in a terminal, as running, because those share a
+  row with an app and no app was open.
+- A shell command that only mentioned a CLI's folder, such as
+  `sh -c "cat ~/.codex/config.toml"`, counted as that CLI running, and was blocked
+  with it.
+- Recognizing CLIs took about half a millisecond for each process looked at. On a Mac
+  running 1,000 processes that was around 0.4 seconds of work every two seconds while
+  the panel was open, and it was repeated for each process behind a connection the
+  network filter checked. It now takes about five millionths of a second, and a
+  process Revoke has already looked at isn't read again until it changes program.
+
 ## [1.9.0] - 2026-12-28
 
 ### Added

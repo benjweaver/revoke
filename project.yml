@@ -99,7 +99,7 @@ targets:
   RevokeTests:
     type: bundle.unit-test
     platform: macOS
-    sources: [Tests, Shared, Filter/LocalNetwork.swift, Filter/ControlService.swift, App/AccessRequest.swift, App/PermissionProfile.swift, App/Settings.swift, App/Allowances.swift, App/Links.swift, App/Pane.swift, App/PanelLayout.swift, App/PanelPalette.swift, App/TCCDatabase.swift]
+    sources: [Tests, Shared, Filter/LocalNetwork.swift, Filter/ControlService.swift, App/AccessRequest.swift, App/PermissionProfile.swift, App/Settings.swift, App/Allowances.swift, App/Launchd.swift, App/Links.swift, App/Pane.swift, App/PanelLayout.swift, App/PanelPalette.swift, App/TCCDatabase.swift]
     dependencies:
       - target: Revoke
         embed: false

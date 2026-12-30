@@ -7,10 +7,9 @@ import Foundation
 /// or posting somewhere else gets nowhere. The local network isn't part of this: it has
 /// its own switch.
 enum InternetHosts {
-    /// Each developer's own domains, by the vendor part of the app's bundle ID. A
-    /// subdomain of any of them counts. Apps from other developers start with none, and
-    /// only reach the hosts added in Settings.
-    static let builtIn: [String: [String]] = [
+    /// Each model provider's own domains, by the vendor part of the app's bundle ID. A
+    /// subdomain of any of them counts.
+    static let providers: [String: [String]] = [
         "com.anthropic": ["anthropic.com", "claude.ai", "claude.com", "claudeusercontent.com"],
         "com.openai": ["openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com"],
         // Cursor.
@@ -18,6 +17,31 @@ enum InternetHosts {
         "co.anysphere.cursor": ["cursor.sh", "cursor.com", "cursorapi.com", "cursor-cdn.com"],
         "com.deepseek": ["deepseek.com"],
     ]
+
+    /// Apps that run other developers' agents and have no model of their own, with the
+    /// domains that are theirs. T3 Code starts Claude Code, Codex, Cursor, and the rest,
+    /// and a connection one of them makes is T3 Code's as well as its own. The filter
+    /// lets a connection go only where every limited app behind it may, so if T3 Code's
+    /// list were only its own domains, limiting T3 Code would cut each agent off from
+    /// its model. Its list is therefore its own domains and every provider's above: an
+    /// agent it runs can reach a model provider, and nowhere else. Limit the agent's own
+    /// row as well to keep it to its own provider.
+    ///
+    /// T3 Code's are its site, sign-in, and relay service (`t3.codes`) and the names it
+    /// gives a Mac for remote access (`t3coderelay.com`). The tunnel behind those names
+    /// is Cloudflare's, whose hosts aren't here: they would let anything T3 Code runs
+    /// open a tunnel of its own. Remote access stops while T3 Code is limited, unless
+    /// you add Cloudflare's tunnel hosts in Settings.
+    static let hubs: [String: [String]] = [
+        "com.t3tools.t3code": ["t3.codes", "t3coderelay.com"],
+        "com.t3tools.t3code.dev": ["t3.codes", "t3coderelay.com"],
+    ]
+
+    /// The hosts each app keeps when it's limited, by the vendor part of its bundle ID.
+    /// Apps from other developers start with none, and only reach the hosts added in
+    /// Settings.
+    static let builtIn: [String: [String]] = providers.merging(
+        hubs.mapValues { own in Array(Set(own + providers.values.joined())).sorted() }) { provider, _ in provider }
 
     /// Whether a host name is one of the allowed domains or inside one.
     /// "api.anthropic.com" is inside "anthropic.com"; "notanthropic.com" isn't.

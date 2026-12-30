@@ -69,6 +69,28 @@ struct PaneTests {
         #expect(OtherAccess.askable(info: ["NSPhotoLibraryUsageDescription": ""], entitlements: [:]).contains(.photos))
     }
 
+    /// Nothing announces a CLI exiting, so Revoke compares one look at the processes
+    /// with the next. A developer has quit once nothing of theirs is left.
+    @Test func aDeveloperHasQuitOnceItsLastCLIStopsAndNoAppIsOpen() {
+        func stopped(_ ended: Set<String>, running: Set<String> = [], open: Set<String> = []) -> [String] {
+            Client.vendorsThatStopped(ended: ended, running: running, openAppVendors: open).map { "\($0.vendor)<-\($0.id)" }
+        }
+        // A standalone CLI is its own developer.
+        #expect(stopped(["cli:codex"]) == ["cli:codex<-cli:codex"])
+        #expect(stopped(["cli:codex", "cli:gemini"], running: ["cli:agy"]) == ["cli:codex<-cli:codex", "cli:gemini<-cli:gemini"])
+        // Claude Code shares Anthropic with Claude: `claude` exiting in a terminal is
+        // Anthropic quitting, unless Claude is open.
+        #expect(stopped(["com.anthropic.claude-code"]) == ["com.anthropic<-com.anthropic.claude-code"])
+        #expect(stopped(["com.anthropic.claude-code"], open: ["com.anthropic"]).isEmpty)
+        #expect(stopped(["com.anthropic.claude-code"], open: ["com.openai"]) == ["com.anthropic<-com.anthropic.claude-code"])
+        // T3 Code's background service stopping, with T3 Code closed.
+        #expect(stopped(["com.t3tools.t3code"], running: ["com.anthropic.claude-code"]) == ["com.t3tools.t3code<-com.t3tools.t3code"])
+        #expect(stopped(["com.t3tools.t3code"], open: ["com.t3tools.t3code"]).isEmpty)
+        // Still running isn't stopped, and nothing ended means nobody quit.
+        #expect(stopped(["cli:codex"], running: ["cli:codex"]).isEmpty)
+        #expect(stopped([], running: ["cli:codex"]).isEmpty)
+    }
+
     @Test func codingAgentsAreWatchedWhateverTheirBundleIDLooksLike() {
         // Cursor ships under a ToDesktop ID; Grok Bot is made by Anysphere.
         // DeepSeek's current app is com.deepseek.dsh; older builds were com.deepseek.harness.
@@ -94,6 +116,16 @@ struct PaneTests {
         #expect(Client.bundle("com.google.Chrome").vendor.map(Client.watchedVendors.contains) == false)
         #expect(Client.bundle("com.tencent.xin").vendor.map(Client.watchedVendors.contains) == false)
         #expect(Client.bundle("com.t3tools.other").vendor.map(Client.watchedVendors.contains) == false)
+        // Grok Bot's computer use helper has a bundle ID outside Grok Bot's. It's watched
+        // with Grok Bot, and Cursor, which shares the prefix, keeps a vendor of its own.
+        #expect(Client.bundle("co.anysphere.grok-bot-computer-use").vendor == Client.bundle("com.anysphere.sand").vendor)
+        #expect(Client.bundle("co.anysphere.grok-bot-computer-use").vendor.map(Client.watchedVendors.contains) == true)
+        #expect(Client.bundle("co.anysphere.cursor").vendor != Client.bundle("com.anysphere.sand").vendor)
+        #expect(Client.bundle("co.anysphere.other").vendor.map(Client.watchedVendors.contains) == false)
+        // Devin Computer Use ships inside Devin Desktop, which still has Windsurf's bundle ID.
+        #expect(Client.bundle("ai.cognition.computer-use").vendor == Client.bundle("com.exafunction.windsurf").vendor)
+        #expect(Client.bundle("ai.cognition.computer-use").vendor.map(Client.watchedVendors.contains) == true)
+        #expect(Client.bundle("ai.cognition.other").vendor.map(Client.watchedVendors.contains) == false)
         // Standalone CLIs are watched by their own cli: vendor key; unknown cli: keys are not.
         #expect(Client.cli("cli:codex").vendor.map(Client.watchedVendors.contains) == true)
         #expect(Client.cli("cli:agy").vendor.map(Client.watchedVendors.contains) == true)

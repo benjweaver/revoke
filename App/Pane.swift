@@ -403,9 +403,10 @@ enum Client: Hashable {
         "com.microsoft.VSCode", "com.microsoft.VSCodeInsiders", "com.vscodium",
         "com.exafunction.windsurf",  // Windsurf, now Devin Desktop
         "dev.zed.Zed", "dev.zed.Zed-Preview", "dev.kiro.desktop",
+        "com.amazon.codewhisperer",  // Kiro CLI.app, which kept Amazon Q's bundle ID
         "com.trae.app", "cn.trae.app",
         "com.google.antigravity", "com.google.antigravity-ide",
-        "com.voideditor.Void",
+        "com.voideditor.Void", "com.void",  // Void 1.99 is com.void
         "com.tencent.codebuddy", "com.tencent.codebuddycn",
         "ai.factory.desktop", "com.electron.factory",
         // Agent apps.
@@ -413,6 +414,21 @@ enum Client: Hashable {
         "com.conductor.app",
         "ai.opencode.desktop",
         "com.t3tools.t3code", "com.t3tools.t3code.dev",
+    ]
+    /// Helpers whose bundle ID isn't under their app's, by the vendor they belong to.
+    /// Grok Bot is "com.anysphere.sand", but the helper it controls the Mac through is
+    /// "co.anysphere.grok-bot-computer-use", an app of its own that asks for Device
+    /// Control and Screen Recording itself. It's watched with Grok Bot and revoked when
+    /// Grok Bot quits, as Codex Computer Use is with ChatGPT.
+    ///
+    /// Devin Computer Use ("ai.cognition.computer-use") is the same kind of helper. It
+    /// ships inside Devin Desktop, whose bundle ID is still Windsurf's, and inside the
+    /// Devin CLI. It goes with the app, which has a quit for Revoke to act on.
+    private static let helperVendors = [
+        "co.anysphere.grok-bot-computer-use": "com.anysphere",
+        "ai.cognition.computer-use": "com.exafunction.windsurf",
+        // Kiro CLI.app's input method, for completions in terminals.
+        "com.amazon.inputmethod.codewhisperer": "com.amazon.codewhisperer",
     ]
     /// Company prefixes, single apps, and standalone CLIs, lowercased, for membership tests.
     static let watchedVendors: Set<String> = (watchedPrefixes + watchedApps + AgentCLI.standaloneIDs)
@@ -425,6 +441,9 @@ enum Client: Hashable {
         switch self {
         case .bundle(let id):
             let lowered = id.lowercased()
+            if let helper = Self.helperVendors.first(where: { lowered == $0.key || lowered.hasPrefix($0.key + ".") }) {
+                return helper.value
+            }
             let matches = Self.watchedVendors.filter { lowered == $0 || lowered.hasPrefix($0 + ".") }
             if let best = matches.max(by: { $0.count < $1.count }) { return best }
             return lowered.split(separator: ".").prefix(2).joined(separator: ".")
@@ -433,6 +452,27 @@ enum Client: Hashable {
         case .path:
             return nil
         }
+    }
+}
+
+extension Client {
+    /// The developers to treat as having quit, when known CLIs have stopped running.
+    ///
+    /// macOS says when an app quits. Nothing says when `codex` exits in a terminal, or
+    /// when T3 Code's background service stops, so Revoke notices they're gone from one
+    /// look at the processes to the next. As with apps, a developer has quit once
+    /// nothing of theirs is left: none of their other CLIs still running, and none of
+    /// their apps open. Each is given with one of the CLIs that stopped, to name.
+    static func vendorsThatStopped(ended: Set<String>, running: Set<String>,
+                                   openAppVendors: Set<String>) -> [(vendor: String, id: String)] {
+        let stillRunning = Set(running.compactMap { Client(key: $0).vendor })
+        var stopped: [String: String] = [:]
+        for id in ended.sorted() {
+            guard let vendor = Client(key: id).vendor, !stillRunning.contains(vendor),
+                  !openAppVendors.contains(vendor), stopped[vendor] == nil else { continue }
+            stopped[vendor] = id
+        }
+        return stopped.sorted { $0.key < $1.key }.map { (vendor: $0.key, id: $0.value) }
     }
 }
 
