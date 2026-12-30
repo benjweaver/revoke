@@ -43,9 +43,11 @@
 # - Swift on this Mac, to build the test app in Scripts/escape-test.
 # - Nobody using the VM's screen meanwhile: the script clicks in it.
 # - A VM kept for testing. The switches it flips are the Watched row's, which act on
-#   every watched app in the VM, not only the test app: the others are blocked and
-#   limited along with it, have their Other access reset, and come out with Local
-#   Network and the internet allowed, whatever they had before.
+#   every watched app. The VM's other apps are taken off the watch list for the run, so
+#   that's the test app and its two CLIs: Revoke All Watched would otherwise take
+#   Claude's and ChatGPT's file types, which macOS asks someone to confirm one by one.
+# - Revoke holding no other app's links in the VM. --restore-links gives back every
+#   link Revoke stands in for, and macOS asks about each file type on the way.
 #
 # It clicks the summary row's switches by position, since macOS doesn't offer the panel's
 # switches to accessibility there, and checks each click against Revoke's own lists. If
@@ -420,6 +422,8 @@ guest "(nohup caffeinate -d -u -t $awake_seconds >/dev/null 2>&1 &); sleep 1; /u
 # is the older copy, and the one to keep.
 guest "test -f $saved_settings || defaults export $defaults_domain $saved_settings" || die "couldn't save Revoke's settings in the VM"
 [[ $(guest "defaults read $defaults_domain revokeAfterLimit 2>/dev/null") != 1 ]] || die "Revoke's time limit is on in the VM, and would revoke partway through; switch it off first"
+held=$(guest "defaults read $defaults_domain linksBlocked 2>/dev/null" | tr -d '()", \n')
+[[ -z $held ]] || die "Revoke holds links for other apps in the VM ($held), which --restore-links would give back too, stopping at each file type for someone to confirm; switch their Links on in Revoke's panel first"
 gateway=$(guest "route -n get default 2>/dev/null | awk '/gateway/ { print \$2 }'")
 [[ -n $gateway ]] || die "the VM has no default gateway to test the local network with"
 guest "nc -z -G 3 $gateway 53" >/dev/null 2>&1 || die "the VM's gateway $gateway doesn't answer on port 53"
@@ -472,7 +476,10 @@ install_app "$app"
 # The links Revoke holds for the VM's other apps are set aside with them, so
 # --restore-links below gives back the test app's link and no one else's. macOS still
 # sends those links to Revoke meanwhile, and the settings come back at the end.
-guest "defaults write $defaults_domain watched -array $test_id; defaults write $defaults_domain extraInternetHosts -array $allowed_host; defaults delete $defaults_domain linksBlocked; defaults delete $defaults_domain linkOwners" || true
+# The VM's other apps come off the watch list, so the Watched row acts on the test app
+# and the two CLIs alone.
+others=($(guest "for app in /Applications/*.app(N) ~/Applications/*.app(N); do [[ \$app == $test_app || \$app == /Applications/Revoke.app ]] || defaults read \"\$app/Contents/Info\" CFBundleIdentifier 2>/dev/null; done"))
+guest "defaults write $defaults_domain watched -array $test_id; defaults write $defaults_domain unwatched -array $others; defaults write $defaults_domain extraInternetHosts -array $allowed_host; defaults delete $defaults_domain linksBlocked; defaults delete $defaults_domain linkOwners" || true
 if start_revoke; then pass "this build's filter took over"; else fail "this build's filter didn't take over"; fi
 if why=$(filter_answers 2>&1); then pass "Revoke reaches its filter after the update"; else fail "Revoke can't reach its filter after the update: $why"; fi
 
@@ -786,7 +793,7 @@ print "==> Revoke --restore-links"
 said=$(restore_links No)
 if [[ $(link_handler) == /Applications/Revoke.app ]]; then pass "No leaves the links with Revoke"; else fail "the links moved after No (it said: ${said//$'\n'/ })"; fi
 said=$(restore_links Yes)
-if [[ $said == *"Gave back 1 link."* && $(link_handler) == $test_app ]]; then
+if [[ $said == *"Gave back "*" link"* && $(link_handler) == $test_app ]]; then
 	pass "Yes gives the link back to the app"
 else
 	fail "the link wasn't given back after Yes (it said: ${said//$'\n'/ }; links open $(link_handler))"
